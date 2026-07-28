@@ -1,0 +1,519 @@
+import "server-only";
+
+import { createClient, Client } from "@libsql/client";
+import path from "path";
+import fs from "fs";
+import {
+  MediaItem,
+  UserWatchState,
+  EpisodeWatchHistory,
+  UserSettings,
+  MediaWithWatchState,
+  NotificationItem,
+  User,
+} from "./types";
+
+const isProd =
+  process.env.IS_PROD === "true" ||
+  process.env.NEXT_PUBLIC_IS_PROD === "true" ||
+  process.env.NODE_ENV === "production";
+
+const devDbPath = path.join(process.cwd(), "lib", "bingepulse_dev.db");
+const legacyDbPath = path.join(process.cwd(), "lib", "bingepulse.db");
+
+// Preserve legacy dev data if dev db missing
+if (!fs.existsSync(devDbPath) && fs.existsSync(legacyDbPath)) {
+  try {
+    fs.copyFileSync(legacyDbPath, devDbPath);
+  } catch (e) { }
+}
+
+const dbFileName = isProd ? "bingepulse_prod.db" : "bingepulse_dev.db";
+const DB_FILE = path.join(process.cwd(), "lib", dbFileName);
+
+// Ensure lib directory exists
+const libDir = path.dirname(DB_FILE);
+if (!fs.existsSync(libDir)) {
+  fs.mkdirSync(libDir, { recursive: true });
+}
+
+let clientInstance: Client | null = null;
+let initialized = false;
+
+export function getDb(): Client {
+  if (!clientInstance) {
+    clientInstance = createClient({
+      url: `file:${DB_FILE.replace(/\\/g, "/")}`,
+    });
+  }
+  return clientInstance;
+}
+
+export async function ensureSchemaInitialized(): Promise<Client> {
+  const client = getDb();
+  if (initialized) return client;
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS media_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tmdb_id INTEGER UNIQUE NOT NULL,
+        media_type TEXT CHECK(media_type IN ('movie', 'tv')) NOT NULL,
+        title TEXT NOT NULL,
+        poster_path TEXT,
+        backdrop_path TEXT,
+        overview TEXT,
+        status TEXT,
+        next_release_date DATE,
+        genres TEXT,
+        runtime TEXT,
+        imdb_rating TEXT,
+        tomatoes_rating TEXT,
+        metacritic_rating TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+
+  // Migrate table if columns missing
+  try {
+    await client.execute("ALTER TABLE media_items ADD COLUMN genres TEXT");
+  } catch (e) { }
+
+  try {
+    await client.execute("ALTER TABLE media_items ADD COLUMN runtime TEXT");
+  } catch (e) { }
+
+  try {
+    await client.execute("ALTER TABLE media_items ADD COLUMN imdb_rating TEXT");
+  } catch (e) { }
+
+  try {
+    await client.execute("ALTER TABLE media_items ADD COLUMN tomatoes_rating TEXT");
+  } catch (e) { }
+
+  try {
+    await client.execute("ALTER TABLE media_items ADD COLUMN metacritic_rating TEXT");
+  } catch (e) { }
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS user_watch_state (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        media_id INTEGER REFERENCES media_items(id) ON DELETE CASCADE,
+        is_movie_watched BOOLEAN DEFAULT 0,
+        last_watched_season INTEGER DEFAULT 0,
+        last_watched_episode INTEGER DEFAULT 0,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS episode_watch_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        media_id INTEGER REFERENCES media_items(id) ON DELETE CASCADE,
+        season_number INTEGER NOT NULL,
+        episode_number INTEGER NOT NULL,
+        is_watched BOOLEAN DEFAULT 0,
+        air_date DATE,
+        name TEXT,
+        overview TEXT,
+        still_path TEXT,
+        UNIQUE(media_id, season_number, episode_number)
+    );
+  `);
+
+  try {
+    await client.execute("ALTER TABLE episode_watch_history ADD COLUMN name TEXT");
+  } catch (e) { }
+
+  try {
+    await client.execute("ALTER TABLE episode_watch_history ADD COLUMN overview TEXT");
+  } catch (e) { }
+
+  try {
+    await client.execute("ALTER TABLE episode_watch_history ADD COLUMN still_path TEXT");
+  } catch (e) { }
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS user_settings (
+        id INTEGER PRIMARY KEY DEFAULT 1,
+        user_name TEXT DEFAULT 'MIGISHA Yvan',
+        email TEXT DEFAULT 'yvanmigisha@gmail.com',
+        notify_email BOOLEAN DEFAULT 1,
+        notify_browser BOOLEAN DEFAULT 1,
+        notify_on_release_day BOOLEAN DEFAULT 1,
+        notify_days_before INTEGER DEFAULT 1,
+        default_view TEXT DEFAULT 'grid'
+    );
+  `);
+
+  const settingsRes = await client.execute("SELECT COUNT(*) as count FROM user_settings");
+  const count = Number(settingsRes.rows[0]?.count || 0);
+
+  if (count === 0) {
+    await client.execute({
+      sql: `INSERT INTO user_settings (id, user_name, email, notify_email, notify_browser, notify_on_release_day, notify_days_before, default_view)
+            VALUES (1, 'MIGISHA Yvan', 'yvanmigisha@gmail.com', 1, 1, 1, 1, 'grid')`,
+      args: [],
+    });
+  } else {
+    await client.execute({
+      sql: `UPDATE user_settings SET user_name = 'MIGISHA Yvan', email = 'yvanmigisha@gmail.com' WHERE id = 1`,
+      args: [],
+    });
+  }
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS notifications (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        message TEXT NOT NULL,
+        type TEXT CHECK(type IN ('new_season', 'episode_air', 'movie_release', 'general')) DEFAULT 'general',
+        media_id INTEGER REFERENCES media_items(id) ON DELETE CASCADE,
+        is_read BOOLEAN DEFAULT 0,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        email TEXT UNIQUE NOT NULL,
+        password_hash TEXT,
+        role TEXT CHECK(role IN ('admin', 'user')) DEFAULT 'user',
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+
+  // Seed default admin yvanmigisha@gmail.com if not exists
+  const adminRes = await client.execute({
+    sql: "SELECT COUNT(*) as count FROM users WHERE email = ?",
+    args: ["yvanmigisha@gmail.com"],
+  });
+  const adminCount = Number(adminRes.rows[0]?.count || 0);
+  if (adminCount === 0) {
+    await client.execute({
+      sql: "INSERT INTO users (email, password_hash, role) VALUES (?, ?, ?)",
+      args: ["yvanmigisha@gmail.com", "admin123", "admin"],
+    });
+  }
+
+
+
+  // One-time ID migration script for small IDs (< 1,000,000,000)
+  const smallMediaRes = await client.execute("SELECT * FROM media_items WHERE id < 1000000000");
+  if (smallMediaRes.rows.length > 0) {
+    for (const row of smallMediaRes.rows) {
+      const oldId = Number(row.id);
+
+      // Generate unique 10-digit random ID
+      let newId = Math.floor(1000000000 + Math.random() * 9000000000);
+      let exists = true;
+      while (exists) {
+        const checkRes = await client.execute({
+          sql: "SELECT id FROM media_items WHERE id = ?",
+          args: [newId]
+        });
+        if (checkRes.rows.length === 0) {
+          exists = false;
+        } else {
+          newId = Math.floor(1000000000 + Math.random() * 9000000000);
+        }
+      }
+
+      // 1. Insert new media item row copying all values, using negative temporary tmdb_id to bypass unique constraint
+      await client.execute({
+        sql: `INSERT INTO media_items (id, tmdb_id, media_type, title, poster_path, backdrop_path, overview, status, next_release_date, genres, runtime, imdb_rating, tomatoes_rating, metacritic_rating)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          newId,
+          -(row.tmdb_id as number),
+          row.media_type,
+          row.title,
+          row.poster_path,
+          row.backdrop_path,
+          row.overview,
+          row.status,
+          row.next_release_date,
+          row.genres,
+          row.runtime,
+          row.imdb_rating,
+          row.tomatoes_rating,
+          row.metacritic_rating
+        ]
+      });
+
+      // 2. Update user watch state and episodes to reference new ID
+      await client.execute({
+        sql: "UPDATE user_watch_state SET media_id = ? WHERE media_id = ?",
+        args: [newId, oldId]
+      });
+      await client.execute({
+        sql: "UPDATE episode_watch_history SET media_id = ? WHERE media_id = ?",
+        args: [newId, oldId]
+      });
+
+      // 3. Delete old media item row
+      await client.execute({
+        sql: "DELETE FROM media_items WHERE id = ?",
+        args: [oldId]
+      });
+
+      // 4. Restore the original tmdb_id on the new row
+      await client.execute({
+        sql: "UPDATE media_items SET tmdb_id = ? WHERE id = ?",
+        args: [row.tmdb_id, newId]
+      });
+    }
+  }
+
+  initialized = true;
+  return client;
+}
+
+// Data Query Helpers
+export async function getAllMediaWithState(): Promise<MediaWithWatchState[]> {
+  const client = await ensureSchemaInitialized();
+  const itemsRes = await client.execute("SELECT * FROM media_items ORDER BY created_at DESC");
+
+  const items = itemsRes.rows as unknown as MediaItem[];
+  const result: MediaWithWatchState[] = [];
+
+  for (const item of items) {
+    const watchStateRes = await client.execute({
+      sql: "SELECT * FROM user_watch_state WHERE media_id = ?",
+      args: [item.id],
+    });
+
+    const rawWs = watchStateRes.rows[0] as any;
+    const watch_state: UserWatchState | undefined = rawWs
+      ? {
+        id: Number(rawWs.id),
+        media_id: Number(rawWs.media_id),
+        is_movie_watched: Boolean(rawWs.is_movie_watched),
+        last_watched_season: Number(rawWs.last_watched_season),
+        last_watched_episode: Number(rawWs.last_watched_episode),
+        updated_at: String(rawWs.updated_at),
+      }
+      : undefined;
+
+    const episodesRes = await client.execute({
+      sql: "SELECT * FROM episode_watch_history WHERE media_id = ? ORDER BY season_number ASC, episode_number ASC",
+      args: [item.id],
+    });
+
+    const episodes: EpisodeWatchHistory[] = episodesRes.rows.map((ep: any) => ({
+      id: Number(ep.id),
+      media_id: Number(ep.media_id),
+      season_number: Number(ep.season_number),
+      episode_number: Number(ep.episode_number),
+      is_watched: Boolean(ep.is_watched),
+      air_date: ep.air_date ? String(ep.air_date) : null,
+      name: ep.name ? String(ep.name) : null,
+      overview: ep.overview ? String(ep.overview) : null,
+      still_path: ep.still_path ? String(ep.still_path) : null,
+    }));
+
+    const total_episodes_count = episodes.length;
+    const watched_episodes_count = episodes.filter((e) => e.is_watched).length;
+
+    const today = new Date().toISOString().split("T")[0];
+    const next_unwatched_episode =
+      episodes.find(
+        (ep) => !ep.is_watched && ep.air_date && ep.air_date <= today
+      ) || null;
+
+    result.push({
+      ...item,
+      id: Number(item.id),
+      tmdb_id: Number(item.tmdb_id),
+      genres: item.genres ? String(item.genres) : null,
+      runtime: item.runtime ? String(item.runtime) : null,
+      imdb_rating: item.imdb_rating ? String(item.imdb_rating) : null,
+      tomatoes_rating: item.tomatoes_rating ? String(item.tomatoes_rating) : null,
+      metacritic_rating: item.metacritic_rating ? String(item.metacritic_rating) : null,
+      watch_state,
+      episodes,
+      total_episodes_count,
+      watched_episodes_count,
+      next_unwatched_episode,
+    });
+  }
+
+  return result;
+}
+
+export async function getUserSettings(): Promise<UserSettings> {
+  const client = await ensureSchemaInitialized();
+  const res = await client.execute("SELECT * FROM user_settings WHERE id = 1");
+  const raw = res.rows[0] as any;
+  if (!raw) {
+    return {
+      id: 1,
+      user_name: "Yvan",
+      email: "user@bingepulse.app",
+      notify_email: true,
+      notify_browser: true,
+      notify_on_release_day: true,
+      notify_days_before: 1,
+      default_view: "grid",
+    };
+  }
+  return {
+    id: Number(raw.id),
+    user_name: String(raw.user_name),
+    email: String(raw.email),
+    notify_email: Boolean(raw.notify_email),
+    notify_browser: Boolean(raw.notify_browser),
+    notify_on_release_day: Boolean(raw.notify_on_release_day),
+    notify_days_before: Number(raw.notify_days_before),
+    default_view: raw.default_view === "compact" ? "compact" : "grid",
+  };
+}
+
+export async function updateUserSettings(settings: Partial<UserSettings>): Promise<UserSettings> {
+  const client = await ensureSchemaInitialized();
+  const current = await getUserSettings();
+
+  const newName = settings.user_name ?? current.user_name;
+  const newEmail = settings.email ?? current.email;
+  const newNotifyEmail = settings.notify_email !== undefined ? (settings.notify_email ? 1 : 0) : (current.notify_email ? 1 : 0);
+  const newNotifyBrowser = settings.notify_browser !== undefined ? (settings.notify_browser ? 1 : 0) : (current.notify_browser ? 1 : 0);
+  const newNotifyRelease = settings.notify_on_release_day !== undefined ? (settings.notify_on_release_day ? 1 : 0) : (current.notify_on_release_day ? 1 : 0);
+  const newDaysBefore = settings.notify_days_before ?? current.notify_days_before;
+  const newDefaultView = settings.default_view ?? current.default_view;
+
+  await client.execute({
+    sql: `UPDATE user_settings SET 
+      user_name = ?,
+      email = ?,
+      notify_email = ?,
+      notify_browser = ?,
+      notify_on_release_day = ?,
+      notify_days_before = ?,
+      default_view = ?
+    WHERE id = 1`,
+    args: [
+      newName,
+      newEmail,
+      newNotifyEmail,
+      newNotifyBrowser,
+      newNotifyRelease,
+      newDaysBefore,
+      newDefaultView,
+    ],
+  });
+
+  return await getUserSettings();
+}
+
+export async function resetDatabase() {
+  const client = await ensureSchemaInitialized();
+  await client.execute("DELETE FROM notifications;");
+  await client.execute("DELETE FROM episode_watch_history;");
+  await client.execute("DELETE FROM user_watch_state;");
+  await client.execute("DELETE FROM media_items;");
+}
+
+export async function getNotifications(): Promise<NotificationItem[]> {
+  const client = await ensureSchemaInitialized();
+  const res = await client.execute("SELECT * FROM notifications ORDER BY created_at DESC");
+  return res.rows.map((row: any) => ({
+    id: Number(row.id),
+    title: String(row.title),
+    message: String(row.message),
+    type: row.type as any,
+    media_id: row.media_id ? Number(row.media_id) : null,
+    is_read: Boolean(row.is_read),
+    created_at: String(row.created_at),
+  }));
+}
+
+export async function createNotification(
+  title: string,
+  message: string,
+  type: "new_season" | "episode_air" | "movie_release" | "general",
+  mediaId: number | null
+): Promise<void> {
+  const client = await ensureSchemaInitialized();
+  await client.execute({
+    sql: `INSERT INTO notifications (title, message, type, media_id, is_read)
+          VALUES (?, ?, ?, ?, 0)`,
+    args: [title, message, type, mediaId],
+  });
+}
+
+export async function markNotificationRead(id: number): Promise<void> {
+  const client = await ensureSchemaInitialized();
+  await client.execute({
+    sql: "UPDATE notifications SET is_read = 1 WHERE id = ?",
+    args: [id],
+  });
+}
+
+export async function markAllNotificationsRead(): Promise<void> {
+  const client = await ensureSchemaInitialized();
+  await client.execute("UPDATE notifications SET is_read = 1");
+}
+
+export async function deleteNotification(id: number): Promise<void> {
+  const client = await ensureSchemaInitialized();
+  await client.execute({
+    sql: "DELETE FROM notifications WHERE id = ?",
+    args: [id],
+  });
+}
+
+export async function clearAllNotifications(): Promise<void> {
+  const client = await ensureSchemaInitialized();
+  await client.execute("DELETE FROM notifications");
+}
+
+export async function getUsers(): Promise<User[]> {
+  const client = await ensureSchemaInitialized();
+  const res = await client.execute("SELECT * FROM users ORDER BY created_at DESC");
+  return res.rows.map((row: any) => ({
+    id: Number(row.id),
+    email: String(row.email),
+    password_hash: row.password_hash ? String(row.password_hash) : null,
+    role: row.role as "admin" | "user",
+    created_at: String(row.created_at),
+  }));
+}
+
+export async function getUserByEmail(email: string): Promise<User | null> {
+  const client = await ensureSchemaInitialized();
+  const res = await client.execute({
+    sql: "SELECT * FROM users WHERE email = ?",
+    args: [email.toLowerCase().trim()],
+  });
+  const row = res.rows[0] as any;
+  if (!row) return null;
+  return {
+    id: Number(row.id),
+    email: String(row.email),
+    password_hash: row.password_hash ? String(row.password_hash) : null,
+    role: row.role as "admin" | "user",
+    created_at: String(row.created_at),
+  };
+}
+
+export async function createUser(
+  email: string,
+  passwordHash: string | null,
+  role: "admin" | "user"
+): Promise<void> {
+  const client = await ensureSchemaInitialized();
+  await client.execute({
+    sql: "INSERT INTO users (email, password_hash, role) VALUES (?, ?, ?)",
+    args: [email.toLowerCase().trim(), passwordHash, role],
+  });
+}
+
+export async function deleteUser(id: number): Promise<void> {
+  const client = await ensureSchemaInitialized();
+  await client.execute({
+    sql: "DELETE FROM users WHERE id = ?",
+    args: [id],
+  });
+}
+
+

@@ -1,0 +1,556 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import {
+  ensureSchemaInitialized,
+  getAllMediaWithState,
+  getNotifications,
+  createNotification,
+  markNotificationRead,
+  markAllNotificationsRead,
+  clearAllNotifications,
+  deleteNotification,
+} from "@/lib/db";
+import { searchTmdb, fetchTmdbDetails, MOCK_DEMO_ITEMS } from "@/lib/tmdb";
+import { MediaType } from "@/lib/types";
+import { getSessionUser } from "@/lib/auth-utils";
+
+export async function searchTmdbAction(query: string) {
+  if (!query || query.trim() === "") return [];
+  return await searchTmdb(query);
+}
+
+export async function addMediaAction(tmdbId: number, mediaType: MediaType) {
+  const user = await getSessionUser();
+  if (!user) {
+    return { success: false, error: "AUTH_REQUIRED", message: "Please log in first to perform this action." };
+  }
+
+  const client = await ensureSchemaInitialized();
+
+  // Check if item already exists
+  const existingRes = await client.execute({
+    sql: "SELECT id FROM media_items WHERE tmdb_id = ?",
+    args: [tmdbId],
+  });
+
+  if (existingRes.rows.length > 0) {
+    return {
+      success: false,
+      message: "Item is already in your tracked library!",
+      id: Number(existingRes.rows[0].id),
+    };
+  }
+
+  // Fetch details from TMDb or Mock (bypassing cache for fresh data)
+  const details = await fetchTmdbDetails(tmdbId, mediaType, true);
+  if (!details) {
+    return { success: false, message: "Media details could not be retrieved." };
+  }
+
+  // Generate unique 10-digit random ID
+  let mediaId = Math.floor(1000000000 + Math.random() * 9000000000);
+  let exists = true;
+  while (exists) {
+    const checkRes = await client.execute({
+      sql: "SELECT id FROM media_items WHERE id = ?",
+      args: [mediaId],
+    });
+    if (checkRes.rows.length === 0) {
+      exists = false;
+    } else {
+      mediaId = Math.floor(1000000000 + Math.random() * 9000000000);
+    }
+  }
+
+  await client.execute({
+    sql: `INSERT INTO media_items (id, tmdb_id, media_type, title, poster_path, backdrop_path, overview, status, next_release_date, genres, runtime, imdb_rating, tomatoes_rating, metacritic_rating)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    args: [
+      mediaId,
+      details.tmdb_id,
+      details.media_type,
+      details.title,
+      details.poster_path,
+      details.backdrop_path,
+      details.overview,
+      details.status,
+      details.next_release_date,
+      details.genres || null,
+      details.runtime || null,
+      details.imdb_rating || null,
+      details.tomatoes_rating || null,
+      details.metacritic_rating || null,
+    ],
+  });
+
+  // Insert user_watch_state
+  await client.execute({
+    sql: `INSERT INTO user_watch_state (media_id, is_movie_watched, last_watched_season, last_watched_episode)
+          VALUES (?, 0, 0, 0)`,
+    args: [mediaId],
+  });
+
+  // Insert episode_watch_history if TV show
+  if (details.media_type === "tv" && details.episodes && details.episodes.length > 0) {
+    for (const ep of details.episodes) {
+      await client.execute({
+        sql: `INSERT INTO episode_watch_history (media_id, season_number, episode_number, is_watched, air_date, name, overview, still_path)
+              VALUES (?, ?, ?, 0, ?, ?, ?, ?)`,
+        args: [
+          mediaId,
+          ep.season_number,
+          ep.episode_number,
+          ep.air_date,
+          ep.name || `Episode ${ep.episode_number}`,
+          ep.overview || null,
+          ep.still_path || null,
+        ],
+      });
+    }
+  }
+
+  revalidatePath("/");
+  revalidatePath("/up-next");
+  revalidatePath("/tracked-series");
+  revalidatePath("/completed");
+  revalidatePath("/radar");
+
+  return { success: true, message: `Added "${details.title}" to BingePulse!`, id: mediaId };
+}
+
+export async function toggleMovieWatchedAction(mediaId: number) {
+  const user = await getSessionUser();
+  if (!user) {
+    return { success: false, error: "AUTH_REQUIRED", message: "Please log in first to perform this action." };
+  }
+
+  const client = await ensureSchemaInitialized();
+  const currentRes = await client.execute({
+    sql: "SELECT is_movie_watched FROM user_watch_state WHERE media_id = ?",
+    args: [mediaId],
+  });
+
+  const current = currentRes.rows[0];
+  const newStatus = current && Number(current.is_movie_watched) === 1 ? 0 : 1;
+
+  await client.execute({
+    sql: `UPDATE user_watch_state 
+          SET is_movie_watched = ?, updated_at = CURRENT_TIMESTAMP 
+          WHERE media_id = ?`,
+    args: [newStatus, mediaId],
+  });
+
+  revalidatePath("/");
+  revalidatePath("/up-next");
+  revalidatePath("/completed");
+  revalidatePath("/radar");
+
+  return { success: true, is_watched: Boolean(newStatus) };
+}
+
+export async function toggleEpisodeWatchedAction(
+  mediaId: number,
+  seasonNumber: number,
+  episodeNumber: number
+) {
+  const user = await getSessionUser();
+  if (!user) {
+    return { success: false, error: "AUTH_REQUIRED", message: "Please log in first to perform this action." };
+  }
+
+  const client = await ensureSchemaInitialized();
+  const epRes = await client.execute({
+    sql: "SELECT is_watched FROM episode_watch_history WHERE media_id = ? AND season_number = ? AND episode_number = ?",
+    args: [mediaId, seasonNumber, episodeNumber],
+  });
+
+  const ep = epRes.rows[0];
+  const newWatched = ep && Number(ep.is_watched) === 1 ? 0 : 1;
+
+  await client.execute({
+    sql: `UPDATE episode_watch_history 
+          SET is_watched = ? 
+          WHERE media_id = ? AND season_number = ? AND episode_number = ?`,
+    args: [newWatched, mediaId, seasonNumber, episodeNumber],
+  });
+
+  // Update user_watch_state last watched season / episode if newly marked watched
+  if (newWatched === 1) {
+    await client.execute({
+      sql: `UPDATE user_watch_state
+            SET last_watched_season = MAX(last_watched_season, ?),
+                last_watched_episode = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE media_id = ?`,
+      args: [seasonNumber, episodeNumber, mediaId],
+    });
+  }
+
+  revalidatePath("/");
+  revalidatePath("/up-next");
+  revalidatePath("/tracked-series");
+  revalidatePath("/completed");
+
+  return { success: true, is_watched: Boolean(newWatched) };
+}
+
+export async function markSeasonWatchedAction(mediaId: number, seasonNumber: number) {
+  const user = await getSessionUser();
+  if (!user) {
+    return { success: false, error: "AUTH_REQUIRED", message: "Please log in first to perform this action." };
+  }
+
+  const client = await ensureSchemaInitialized();
+
+  await client.execute({
+    sql: `UPDATE episode_watch_history
+          SET is_watched = 1
+          WHERE media_id = ? AND season_number = ?`,
+    args: [mediaId, seasonNumber],
+  });
+
+  // Get max episode number in that season
+  const maxEpRes = await client.execute({
+    sql: "SELECT MAX(episode_number) as max_ep FROM episode_watch_history WHERE media_id = ? AND season_number = ?",
+    args: [mediaId, seasonNumber],
+  });
+
+  const maxEp = maxEpRes.rows[0]?.max_ep;
+  if (maxEp !== undefined && maxEp !== null) {
+    await client.execute({
+      sql: `UPDATE user_watch_state
+            SET last_watched_season = MAX(last_watched_season, ?),
+                last_watched_episode = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE media_id = ?`,
+      args: [seasonNumber, Number(maxEp), mediaId],
+    });
+  }
+
+  revalidatePath("/");
+  revalidatePath("/up-next");
+  revalidatePath("/tracked-series");
+  revalidatePath("/completed");
+
+  return { success: true };
+}
+
+export async function deleteMediaAction(mediaId: number) {
+  const user = await getSessionUser();
+  if (!user) {
+    return { success: false, error: "AUTH_REQUIRED", message: "Please log in first to perform this action." };
+  }
+
+  const client = await ensureSchemaInitialized();
+  await client.execute({
+    sql: "DELETE FROM media_items WHERE id = ?",
+    args: [mediaId],
+  });
+
+  revalidatePath("/");
+  revalidatePath("/up-next");
+  revalidatePath("/tracked-series");
+  revalidatePath("/completed");
+  revalidatePath("/radar");
+  revalidatePath("/media/[id]", "layout");
+
+  return { success: true };
+}
+
+export async function seedDemoDataAction() {
+  const user = await getSessionUser();
+  if (!user) {
+    return { success: false, error: "AUTH_REQUIRED", message: "Please log in first to perform this action." };
+  }
+
+  for (const item of MOCK_DEMO_ITEMS) {
+    await addMediaAction(item.tmdb_id, item.media_type);
+  }
+
+  // Pre-mark some episodes as watched for realistic dashboard experience!
+  const client = await ensureSchemaInitialized();
+  const mediaList = await getAllMediaWithState();
+
+  const sever = mediaList.find((m) => m.title.includes("Severance"));
+  if (sever && sever.episodes && sever.episodes.length > 0) {
+    await client.execute({
+      sql: "UPDATE episode_watch_history SET is_watched = 1 WHERE media_id = ? AND season_number = 1",
+      args: [sever.id],
+    });
+    await client.execute({
+      sql: "UPDATE user_watch_state SET last_watched_season = 1, last_watched_episode = 9 WHERE media_id = ?",
+      args: [sever.id],
+    });
+  }
+
+  const dune = mediaList.find((m) => m.title.includes("Dune"));
+  if (dune) {
+    await client.execute({
+      sql: "UPDATE user_watch_state SET is_movie_watched = 1 WHERE media_id = ?",
+      args: [dune.id],
+    });
+  }
+
+  revalidatePath("/");
+  revalidatePath("/up-next");
+  revalidatePath("/tracked-series");
+  revalidatePath("/completed");
+  revalidatePath("/radar");
+
+  return { success: true, message: "Demo media library successfully populated!" };
+}
+
+export async function syncAiredEpisodesAction(mediaId: number) {
+  const user = await getSessionUser();
+  if (!user) {
+    return { success: false, error: "AUTH_REQUIRED", message: "Please log in first to perform this action." };
+  }
+
+  const client = await ensureSchemaInitialized();
+
+  // 1. Get the media item from the database
+  const mediaRes = await client.execute({
+    sql: "SELECT * FROM media_items WHERE id = ?",
+    args: [mediaId],
+  });
+  const media = mediaRes.rows[0] as any;
+  if (!media) return { success: false, message: "Media not found" };
+
+  // 2. Fetch fresh details from TMDb/TVMaze (bypassing cache for fresh data)
+  const details = await fetchTmdbDetails(Number(media.tmdb_id), media.media_type as MediaType, true);
+  if (!details) return { success: false, message: "Fresh details could not be found" };
+
+  if (details.episodes && details.episodes.length > 0) {
+    const today = new Date().toISOString().split("T")[0];
+
+    // For each episode in the fetched details
+    for (const ep of details.episodes) {
+      const isAired = ep.air_date ? ep.air_date <= today : true;
+      if (isAired) {
+        // Update in the database if it exists
+        await client.execute({
+          sql: `UPDATE episode_watch_history 
+                SET name = ?, overview = ?, still_path = ?, air_date = ? 
+                WHERE media_id = ? AND season_number = ? AND episode_number = ?`,
+          args: [
+            ep.name || `Episode ${ep.episode_number}`,
+            ep.overview || null,
+            ep.still_path || null,
+            ep.air_date,
+            mediaId,
+            ep.season_number,
+            ep.episode_number,
+          ],
+        });
+      }
+    }
+  }
+
+  revalidatePath("/");
+  revalidatePath(`/media/${mediaId}`);
+  return { success: true };
+}
+
+export async function checkForUpdatesAction() {
+  const user = await getSessionUser();
+  if (!user) {
+    return { success: false, error: "AUTH_REQUIRED", message: "Please log in to check updates." };
+  }
+
+  const client = await ensureSchemaInitialized();
+  const allMedia = await getAllMediaWithState();
+  const today = new Date().toISOString().split("T")[0];
+
+  let newNotificationsCount = 0;
+
+  for (const item of allMedia) {
+    try {
+      if (item.media_type === "tv") {
+        const details = await fetchTmdbDetails(item.tmdb_id, "tv", true);
+        if (!details || !details.episodes) continue;
+
+        const existingEps = new Set(
+          item.episodes?.map((ep) => `${ep.season_number}-${ep.episode_number}`) || []
+        );
+
+        let addedNewSeason = false;
+        let newEpisodesCount = 0;
+
+        for (const ep of details.episodes) {
+          const key = `${ep.season_number}-${ep.episode_number}`;
+          if (!existingEps.has(key)) {
+            await client.execute({
+              sql: `INSERT INTO episode_watch_history (media_id, season_number, episode_number, is_watched, air_date, name, overview, still_path)
+                    VALUES (?, ?, ?, 0, ?, ?, ?, ?)`,
+              args: [
+                item.id,
+                ep.season_number,
+                ep.episode_number,
+                ep.air_date || null,
+                ep.name || `Episode ${ep.episode_number}`,
+                ep.overview || null,
+                ep.still_path || null,
+              ],
+            });
+            newEpisodesCount++;
+
+            const hasSeasonAlready = item.episodes?.some((e) => e.season_number === ep.season_number);
+            if (!hasSeasonAlready) {
+              addedNewSeason = true;
+            }
+          } else {
+            const currentEp = item.episodes?.find(
+              (e) => e.season_number === ep.season_number && e.episode_number === ep.episode_number
+            );
+            if (currentEp && ep.air_date && currentEp.air_date !== ep.air_date) {
+              await client.execute({
+                sql: `UPDATE episode_watch_history SET air_date = ?, name = ?, overview = ?, still_path = ? 
+                      WHERE media_id = ? AND season_number = ? AND episode_number = ?`,
+                args: [
+                  ep.air_date || null,
+                  ep.name || currentEp.name || null,
+                  ep.overview || currentEp.overview || null,
+                  ep.still_path || currentEp.still_path || null,
+                  item.id,
+                  ep.season_number,
+                  ep.episode_number,
+                ],
+              });
+
+              if (!currentEp.air_date && ep.air_date) {
+                await createNotification(
+                  `Air Date Announced for ${item.title}`,
+                  `Season ${ep.season_number} Episode ${ep.episode_number} ("${ep.name || 'Episode ' + ep.episode_number}") is scheduled to air on ${ep.air_date}.`,
+                  "episode_air",
+                  item.id
+                );
+                newNotificationsCount++;
+              }
+            }
+          }
+        }
+
+        if (addedNewSeason) {
+          await createNotification(
+            `New Season for ${item.title}`,
+            `A new season has been detected! Season episodes have been added to your tracker.`,
+            "new_season",
+            item.id
+          );
+          newNotificationsCount++;
+        } else if (newEpisodesCount > 0) {
+          await createNotification(
+            `New Episodes for ${item.title}`,
+            `${newEpisodesCount} new episode(s) have been added to your tracker.`,
+            "new_season",
+            item.id
+          );
+          newNotificationsCount++;
+        }
+      } else if (item.media_type === "movie") {
+        const isWatched = item.watch_state?.is_movie_watched;
+        if (!isWatched) {
+          const details = await fetchTmdbDetails(item.tmdb_id, "movie", true);
+          if (!details) continue;
+
+          const wasNotReleased = item.status !== "Released";
+          const isNowReleased = details.status === "Released" || (details.next_release_date && details.next_release_date <= today);
+
+          if (isNowReleased && (wasNotReleased || item.status !== details.status)) {
+            await client.execute({
+              sql: "UPDATE media_items SET status = ?, next_release_date = ? WHERE id = ?",
+              args: [details.status, details.next_release_date, item.id],
+            });
+
+            await createNotification(
+              `Movie Released: ${item.title}`,
+              `"${item.title}" is now released! It has been moved to your Up Next queue.`,
+              "movie_release",
+              item.id
+            );
+            newNotificationsCount++;
+          } else if (details.next_release_date && item.next_release_date !== details.next_release_date) {
+            await client.execute({
+              sql: "UPDATE media_items SET next_release_date = ? WHERE id = ?",
+              args: [details.next_release_date, item.id],
+            });
+
+            if (!item.next_release_date && details.next_release_date) {
+              await createNotification(
+                `Release Date Confirmed: ${item.title}`,
+                `"${item.title}" has a confirmed release date of ${details.next_release_date}.`,
+                "movie_release",
+                item.id
+              );
+              newNotificationsCount++;
+            }
+          }
+        }
+      }
+    } catch (e) {
+      console.error(`Error checking updates for ${item.title}:`, e);
+    }
+  }
+
+  if (newNotificationsCount > 0) {
+    revalidatePath("/");
+    revalidatePath("/up-next");
+    revalidatePath("/radar");
+  }
+
+  return { success: true, newNotificationsCount };
+}
+
+export async function getNotificationsAction() {
+  return await getNotifications();
+}
+
+export async function markNotificationReadAction(id: number) {
+  await markNotificationRead(id);
+  revalidatePath("/");
+  return { success: true };
+}
+
+export async function markAllNotificationsReadAction() {
+  await markAllNotificationsRead();
+  revalidatePath("/");
+  return { success: true };
+}
+
+export async function deleteNotificationAction(id: number) {
+  await deleteNotification(id);
+  revalidatePath("/");
+  return { success: true };
+}
+
+export async function clearAllNotificationsAction() {
+  await clearAllNotifications();
+  revalidatePath("/");
+  return { success: true };
+}
+
+export async function createTestNotificationAction(type: "movie" | "tv") {
+  const client = await ensureSchemaInitialized();
+  
+  if (type === "movie") {
+    await createNotification(
+      "Movie Released: Dune: Part Two",
+      `"Dune: Part Two" is now released! It has been moved to your Up Next queue.`,
+      "movie_release",
+      null
+    );
+  } else {
+    await createNotification(
+      "New Season for Severance",
+      `Season 2 has been detected! Season episodes have been added to your tracker.`,
+      "new_season",
+      null
+    );
+  }
+  
+  revalidatePath("/");
+  return { success: true };
+}
+
+
