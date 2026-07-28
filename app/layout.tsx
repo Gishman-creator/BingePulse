@@ -75,10 +75,10 @@ export default async function RootLayout({
     <html
       lang="en"
       suppressHydrationWarning
-      className={`dark ${outfit.variable} ${dmSans.variable}`}
+      className={`${outfit.variable} ${dmSans.variable}`}
     >
       <body className="min-h-screen bg-background text-foreground flex flex-col font-body">
-        <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false}>
+        <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false}>
           <TooltipProvider>
             <GuestBanner />
             <Header

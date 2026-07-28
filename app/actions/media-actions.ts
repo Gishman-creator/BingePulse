@@ -110,6 +110,7 @@ export async function addMediaAction(tmdbId: number, mediaType: MediaType) {
     }
   }
 
+  revalidatePath("/", "layout");
   revalidatePath("/");
   revalidatePath("/up-next");
   revalidatePath("/tracked-series");

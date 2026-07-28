@@ -72,6 +72,7 @@ export function SearchBar({ large = false, className = "" }: SearchBarProps) {
     }
     if (res.success || res.id) {
       setAddedIds((prev) => new Set(prev).add(item.id));
+      router.refresh();
     }
   };
 

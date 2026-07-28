@@ -462,6 +462,10 @@ function DetailEpisodeRow({
 }) {
   const [isWatched, setIsWatched] = useState(episode.is_watched);
 
+  useEffect(() => {
+    setIsWatched(episode.is_watched);
+  }, [episode.is_watched]);
+
   const handleToggle = async () => {
     if (disabled || !isAired) return;
     const res = await toggleEpisodeWatchedAction(mediaId, episode.season_number, episode.episode_number);
