@@ -18,23 +18,36 @@ const isProd =
   process.env.NEXT_PUBLIC_IS_PROD === "true" ||
   process.env.NODE_ENV === "production";
 
-const devDbPath = path.join(process.cwd(), "lib", "bingepulse_dev.db");
+const isVercel = Boolean(process.env.VERCEL || process.env.NEXT_PUBLIC_VERCEL_ENV);
+const targetDir = isVercel ? "/tmp" : path.join(process.cwd(), "lib");
+
+if (!fs.existsSync(targetDir)) {
+  try {
+    fs.mkdirSync(targetDir, { recursive: true });
+  } catch (e) {}
+}
+
+const devDbPath = path.join(targetDir, "bingepulse_dev.db");
 const legacyDbPath = path.join(process.cwd(), "lib", "bingepulse.db");
 
 // Preserve legacy dev data if dev db missing
-if (!fs.existsSync(devDbPath) && fs.existsSync(legacyDbPath)) {
+if (!isVercel && !fs.existsSync(devDbPath) && fs.existsSync(legacyDbPath)) {
   try {
     fs.copyFileSync(legacyDbPath, devDbPath);
-  } catch (e) { }
+  } catch (e) {}
 }
 
 const dbFileName = isProd ? "bingepulse_prod.db" : "bingepulse_dev.db";
-const DB_FILE = path.join(process.cwd(), "lib", dbFileName);
+const DB_FILE = path.join(targetDir, dbFileName);
+const bundledDbPath = path.join(process.cwd(), "lib", dbFileName);
 
-// Ensure lib directory exists
-const libDir = path.dirname(DB_FILE);
-if (!fs.existsSync(libDir)) {
-  fs.mkdirSync(libDir, { recursive: true });
+// On Vercel serverless, copy bundled database from read-only project root to writable /tmp
+if (isVercel && fs.existsSync(bundledDbPath) && !fs.existsSync(DB_FILE)) {
+  try {
+    fs.copyFileSync(bundledDbPath, DB_FILE);
+  } catch (e) {
+    console.error("Failed to copy DB file to /tmp on Vercel:", e);
+  }
 }
 
 let clientInstance: Client | null = null;
@@ -42,9 +55,19 @@ let initialized = false;
 
 export function getDb(): Client {
   if (!clientInstance) {
-    clientInstance = createClient({
-      url: `file:${DB_FILE.replace(/\\/g, "/")}`,
-    });
+    const remoteUrl = process.env.TURSO_DATABASE_URL || process.env.DATABASE_URL;
+    const authToken = process.env.TURSO_AUTH_TOKEN;
+
+    if (remoteUrl) {
+      clientInstance = createClient({
+        url: remoteUrl,
+        authToken,
+      });
+    } else {
+      clientInstance = createClient({
+        url: `file:${DB_FILE.replace(/\\/g, "/")}`,
+      });
+    }
   }
   return clientInstance;
 }
