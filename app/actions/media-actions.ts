@@ -155,108 +155,152 @@ export async function toggleEpisodeWatchedAction(
   seasonNumber: number,
   episodeNumber: number
 ) {
-  const user = await getSessionUser();
-  if (!user) {
-    return { success: false, error: "AUTH_REQUIRED", message: "Please log in first to perform this action." };
-  }
+  try {
+    const user = await getSessionUser();
+    if (!user) {
+      return { success: false, error: "AUTH_REQUIRED", message: "Please log in first to perform this action." };
+    }
 
-  const client = await ensureSchemaInitialized();
-  const epRes = await client.execute({
-    sql: "SELECT is_watched FROM episode_watch_history WHERE media_id = ? AND season_number = ? AND episode_number = ?",
-    args: [mediaId, seasonNumber, episodeNumber],
-  });
-
-  const ep = epRes.rows[0];
-  const newWatched = ep && Number(ep.is_watched) === 1 ? 0 : 1;
-
-  await client.execute({
-    sql: `UPDATE episode_watch_history 
-          SET is_watched = ? 
-          WHERE media_id = ? AND season_number = ? AND episode_number = ?`,
-    args: [newWatched, mediaId, seasonNumber, episodeNumber],
-  });
-
-  // Update user_watch_state last watched season / episode if newly marked watched
-  if (newWatched === 1) {
-    await client.execute({
-      sql: `UPDATE user_watch_state
-            SET last_watched_season = MAX(last_watched_season, ?),
-                last_watched_episode = ?,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE media_id = ?`,
-      args: [seasonNumber, episodeNumber, mediaId],
+    const client = await ensureSchemaInitialized();
+    const epRes = await client.execute({
+      sql: "SELECT is_watched, air_date FROM episode_watch_history WHERE media_id = ? AND season_number = ? AND episode_number = ?",
+      args: [mediaId, seasonNumber, episodeNumber],
     });
+
+    const ep = epRes.rows[0];
+    const today = new Date().toISOString().split("T")[0];
+
+    // Check if trying to mark an un-aired episode as watched
+    if (ep && ep.air_date && ep.air_date > today && Number(ep.is_watched) === 0) {
+      return {
+        success: false,
+        error: "UNAIRED_EPISODE",
+        message: `Episode ${episodeNumber} has not aired yet (${ep.air_date}). You cannot mark un-aired episodes as watched.`,
+      };
+    }
+
+    const newWatched = ep && Number(ep.is_watched) === 1 ? 0 : 1;
+
+    await client.execute({
+      sql: `UPDATE episode_watch_history 
+            SET is_watched = ? 
+            WHERE media_id = ? AND season_number = ? AND episode_number = ?`,
+      args: [newWatched, mediaId, seasonNumber, episodeNumber],
+    });
+
+    // Update user_watch_state last watched season / episode if newly marked watched
+    if (newWatched === 1) {
+      await client.execute({
+        sql: `UPDATE user_watch_state
+              SET last_watched_season = MAX(last_watched_season, ?),
+                  last_watched_episode = ?,
+                  updated_at = CURRENT_TIMESTAMP
+              WHERE media_id = ?`,
+        args: [seasonNumber, episodeNumber, mediaId],
+      });
+    }
+
+    revalidatePath("/");
+    revalidatePath("/up-next");
+    revalidatePath("/tracked-series");
+    revalidatePath("/completed");
+
+    return { success: true, is_watched: Boolean(newWatched) };
+  } catch (err: any) {
+    console.error("Error in toggleEpisodeWatchedAction:", err);
+    return { success: false, message: err?.message || "You cannot perform this action right now." };
   }
-
-  revalidatePath("/");
-  revalidatePath("/up-next");
-  revalidatePath("/tracked-series");
-  revalidatePath("/completed");
-
-  return { success: true, is_watched: Boolean(newWatched) };
 }
 
 export async function markSeasonWatchedAction(mediaId: number, seasonNumber: number) {
-  const user = await getSessionUser();
-  if (!user) {
-    return { success: false, error: "AUTH_REQUIRED", message: "Please log in first to perform this action." };
-  }
+  try {
+    const user = await getSessionUser();
+    if (!user) {
+      return { success: false, error: "AUTH_REQUIRED", message: "Please log in first to perform this action." };
+    }
 
-  const client = await ensureSchemaInitialized();
+    const client = await ensureSchemaInitialized();
+    const today = new Date().toISOString().split("T")[0];
 
-  await client.execute({
-    sql: `UPDATE episode_watch_history
-          SET is_watched = 1
-          WHERE media_id = ? AND season_number = ?`,
-    args: [mediaId, seasonNumber],
-  });
-
-  // Get max episode number in that season
-  const maxEpRes = await client.execute({
-    sql: "SELECT MAX(episode_number) as max_ep FROM episode_watch_history WHERE media_id = ? AND season_number = ?",
-    args: [mediaId, seasonNumber],
-  });
-
-  const maxEp = maxEpRes.rows[0]?.max_ep;
-  if (maxEp !== undefined && maxEp !== null) {
-    await client.execute({
-      sql: `UPDATE user_watch_state
-            SET last_watched_season = MAX(last_watched_season, ?),
-                last_watched_episode = ?,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE media_id = ?`,
-      args: [seasonNumber, Number(maxEp), mediaId],
+    // Check if season has un-aired episodes
+    const unAiredRes = await client.execute({
+      sql: "SELECT COUNT(*) as count FROM episode_watch_history WHERE media_id = ? AND season_number = ? AND (air_date IS NULL OR air_date > ?)",
+      args: [mediaId, seasonNumber, today],
     });
+
+    const unAiredCount = Number(unAiredRes.rows[0]?.count || 0);
+
+    // Mark only aired episodes in that season as watched
+    await client.execute({
+      sql: `UPDATE episode_watch_history
+            SET is_watched = 1
+            WHERE media_id = ? AND season_number = ? AND air_date IS NOT NULL AND air_date <= ?`,
+      args: [mediaId, seasonNumber, today],
+    });
+
+    // Get max aired episode number in that season
+    const maxEpRes = await client.execute({
+      sql: "SELECT MAX(episode_number) as max_ep FROM episode_watch_history WHERE media_id = ? AND season_number = ? AND is_watched = 1",
+      args: [mediaId, seasonNumber],
+    });
+
+    const maxEp = maxEpRes.rows[0]?.max_ep;
+    if (maxEp !== undefined && maxEp !== null) {
+      await client.execute({
+        sql: `UPDATE user_watch_state
+              SET last_watched_season = MAX(last_watched_season, ?),
+                  last_watched_episode = ?,
+                  updated_at = CURRENT_TIMESTAMP
+              WHERE media_id = ?`,
+        args: [seasonNumber, Number(maxEp), mediaId],
+      });
+    }
+
+    revalidatePath("/");
+    revalidatePath("/up-next");
+    revalidatePath("/tracked-series");
+    revalidatePath("/completed");
+
+    if (unAiredCount > 0) {
+      return {
+        success: true,
+        warning: true,
+        message: `Marked all aired episodes in Season ${seasonNumber} as watched (${unAiredCount} un-aired episodes skipped).`,
+      };
+    }
+
+    return { success: true, message: `Marked Season ${seasonNumber} as watched!` };
+  } catch (err: any) {
+    console.error("Error in markSeasonWatchedAction:", err);
+    return { success: false, message: err?.message || "You cannot perform this action right now." };
   }
-
-  revalidatePath("/");
-  revalidatePath("/up-next");
-  revalidatePath("/tracked-series");
-  revalidatePath("/completed");
-
-  return { success: true };
 }
 
 export async function deleteMediaAction(mediaId: number) {
-  const user = await getSessionUser();
-  if (!user) {
-    return { success: false, error: "AUTH_REQUIRED", message: "Please log in first to perform this action." };
+  try {
+    const user = await getSessionUser();
+    if (!user) {
+      return { success: false, error: "AUTH_REQUIRED", message: "Please log in first to perform this action." };
+    }
+
+    const client = await ensureSchemaInitialized();
+    await client.execute({
+      sql: "DELETE FROM media_items WHERE id = ?",
+      args: [mediaId],
+    });
+
+    revalidatePath("/");
+    revalidatePath("/up-next");
+    revalidatePath("/tracked-series");
+    revalidatePath("/completed");
+    revalidatePath("/radar");
+    revalidatePath("/media/[id]", "layout");
+
+    return { success: true };
+  } catch (err: any) {
+    console.error("Error in deleteMediaAction:", err);
+    return { success: false, message: err?.message || "You cannot perform this action right now." };
   }
-
-  const client = await ensureSchemaInitialized();
-  await client.execute({
-    sql: "DELETE FROM media_items WHERE id = ?",
-    args: [mediaId],
-  });
-
-  revalidatePath("/");
-  revalidatePath("/up-next");
-  revalidatePath("/tracked-series");
-  revalidatePath("/completed");
-  revalidatePath("/radar");
-  revalidatePath("/media/[id]", "layout");
-
-  return { success: true };
 }
 
 export async function seedDemoDataAction() {

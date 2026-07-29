@@ -28,9 +28,6 @@ next-env.d.ts
 *.sqlite
 *.sqlite3
 
-# Allow production baseline database in Git
-!lib/bingepulse_prod.db
-!/lib/bingepulse_prod.db
 
 # Logs & Debugging
 npm-debug.log*

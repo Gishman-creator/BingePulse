@@ -15,6 +15,7 @@ import {
   ArrowLeft,
   Plus,
   LibraryBig,
+  Loader2,
 } from "lucide-react";
 import { MediaWithWatchState, EpisodeWatchHistory } from "@/lib/types";
 import { normalizeAnimeSeasons } from "@/lib/tmdb";
@@ -88,45 +89,52 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
   );
   const [activeSeason, setActiveSeason] = useState(1);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [isTracking, setIsTracking] = useState(false);
+  const [isMarkingSeason, setIsMarkingSeason] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [episodesState, setEpisodesState] = useState<EpisodeWatchHistory[]>(item.episodes || []);
+
+  useEffect(() => {
+    setEpisodesState(item.episodes || []);
+  }, [item.episodes]);
+
+  const handleSingleEpisodeToggle = (seasonNum: number, epNum: number, newWatched: boolean) => {
+    setEpisodesState((prev) =>
+      prev.map((ep) => {
+        if (ep.season_number === seasonNum && ep.episode_number === epNum) {
+          return { ...ep, is_watched: newWatched };
+        }
+        return ep;
+      })
+    );
+  };
 
   const handleTrack = async () => {
-    setIsDeleting(true);
+    if (isTracking) return;
+    setIsTracking(true);
     const res = await addMediaAction(item.tmdb_id, item.media_type);
     if (res.error === "AUTH_REQUIRED") {
       toast.error(res.message || "Please log in to track titles.");
-      setIsDeleting(false);
+      setIsTracking(false);
       return;
     }
     if (res.success && res.id) {
+      toast.success(`Tracked "${item.title}"!`);
       router.push(`/media/${item.media_type}-${slugify(item.title)}-${res.id}`);
+      router.refresh();
     } else {
-      setIsDeleting(false);
+      toast.error(res.message || "Failed to track title.");
+      setIsTracking(false);
     }
   };
 
   useEffect(() => {
     const checkAndSync = async () => {
       if (!isTracked || item.media_type !== "tv" || !item.episodes || item.episodes.length === 0) return;
-
-      const key = `last-sync-${item.id}`;
+      const key = `synced_episodes_${item.id}`;
       const lastSync = localStorage.getItem(key);
       const now = Date.now();
-
-      // Throttling to 10 minutes between sync requests
-      if (lastSync && now - Number(lastSync) < 10 * 60 * 1000) {
-        return;
-      }
-
-      const today = new Date().toISOString().split("T")[0];
-      const needsSync = item.episodes.some((ep) => {
-        const isAired = ep.air_date ? ep.air_date <= today : true;
-        const isGenericName = !ep.name || ep.name === `Episode ${ep.episode_number}`;
-        const hasNoOverview = !ep.overview || ep.overview.trim() === "";
-        return isAired && (isGenericName || hasNoOverview);
-      });
-
-      if (needsSync) {
+      if (!lastSync || now - Number(lastSync) > 3600000) {
         localStorage.setItem(key, String(now));
         const res = await syncAiredEpisodesAction(item.id);
         if (res.success) {
@@ -135,7 +143,7 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
       }
     };
     checkAndSync();
-  }, [item.id, item.media_type, item.episodes, router]);
+  }, [item.id, item.media_type, item.episodes, router, isTracked]);
 
   const handleToggleMovie = async () => {
     const res = await toggleMovieWatchedAction(item.id);
@@ -161,15 +169,22 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
       setShowDeleteConfirm(false);
       return;
     }
-    router.push("/");
+    if (res.success) {
+      toast.success(`Removed "${item.title}" from library.`);
+      setShowDeleteConfirm(false);
+      setIsDeleting(false);
+      router.push("/");
+      router.refresh();
+    } else {
+      toast.error(res.message || "Failed to remove title from library.");
+      setIsDeleting(false);
+    }
   };
-
-  if (isDeleting) return null;
 
   // Group TV episodes by normalized season number (auto-chunking 24+ episode monolithic seasons)
   const episodesBySeason: Record<number, EpisodeWatchHistory[]> = {};
-  if (item.episodes) {
-    const normalized = normalizeAnimeSeasons(item.episodes);
+  if (episodesState && episodesState.length > 0) {
+    const normalized = normalizeAnimeSeasons(episodesState);
     normalized.forEach((ep) => {
       if (!episodesBySeason[ep.season_number]) {
         episodesBySeason[ep.season_number] = [];
@@ -219,11 +234,16 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
             {!isTracked ? (
               <button
                 onClick={handleTrack}
-                className="px-3 py-2 sm:px-4 rounded-xl text-xs font-semibold bg-primary hover:bg-primary/90 text-primary-foreground transition-all flex items-center gap-1.5 shadow-lg border border-primary/20 cursor-pointer"
+                disabled={isTracking}
+                className="px-3 py-2 sm:px-4 rounded-xl text-xs font-semibold bg-primary hover:bg-primary/90 text-primary-foreground transition-all flex items-center gap-1.5 shadow-lg border border-primary/20 cursor-pointer disabled:opacity-60"
                 title="Track Title"
               >
-                <Plus className="w-4 h-4" />
-                <span className="hidden sm:inline">Track Title</span>
+                {isTracking ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Plus className="w-4 h-4" />
+                )}
+                <span className="hidden sm:inline">{isTracking ? "Tracking..." : "Track Title"}</span>
               </button>
             ) : (
               <>
@@ -406,18 +426,45 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
               {isTracked && (
                 <button
                   onClick={async () => {
+                    if (isMarkingSeason) return;
+                    setIsMarkingSeason(true);
+                    // Optimistic update
+                    const todayStr = new Date().toISOString().split("T")[0];
+                    setEpisodesState((prev) =>
+                      prev.map((ep) => {
+                        if (ep.season_number === activeSeason) {
+                          const isAired = ep.air_date ? ep.air_date <= todayStr : true;
+                          if (isAired) return { ...ep, is_watched: true };
+                        }
+                        return ep;
+                      })
+                    );
                     const res = await markSeasonWatchedAction(item.id, activeSeason);
+                    setIsMarkingSeason(false);
                     if (res.error === "AUTH_REQUIRED") {
                       toast.error(res.message || "Please log in to update watch status.");
                       return;
                     }
+                    if (!res.success) {
+                      toast.error(res.message || "Unable to update season watch status.");
+                      return;
+                    }
+                    if (res.message) {
+                      if (res.warning) toast(res.message, { icon: "⚠️" });
+                      else toast.success(res.message);
+                    }
                     router.refresh();
                   }}
-                  className="text-xs font-semibold text-primary hover:text-primary/80 flex items-center gap-1 bg-transparent p-0 border-0 transition-colors"
+                  disabled={isMarkingSeason}
+                  className="text-xs font-semibold text-primary hover:text-primary/80 flex items-center gap-1.5 bg-transparent p-0 border-0 transition-colors disabled:opacity-50 cursor-pointer"
                 >
-                  <CheckCheck className="w-3.5 h-3.5" />
+                  {isMarkingSeason ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
+                  ) : (
+                    <CheckCheck className="w-3.5 h-3.5" />
+                  )}
                   <span>
-                    Mark Season {activeSeason}
+                    {isMarkingSeason ? "Marking..." : `Mark Season ${activeSeason}`}
                     <span className="hidden sm:inline"> Watched</span>
                   </span>
                 </button>
@@ -430,6 +477,7 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
                   key={`${item.id}-${ep.season_number}-${ep.episode_number}`}
                   mediaId={item.id}
                   episode={ep}
+                  onToggleEpisode={handleSingleEpisodeToggle}
                   onUpdate={() => router.refresh()}
                   disabled={!isTracked}
                 />
@@ -440,8 +488,9 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
       )}
       <ConfirmDialog
         isOpen={showDeleteConfirm}
-        onClose={() => setShowDeleteConfirm(false)}
+        onClose={() => !isDeleting && setShowDeleteConfirm(false)}
         onConfirm={handleConfirmDelete}
+        isLoading={isDeleting}
         title="Remove Tracked Title"
         message={`Are you sure you want to remove "${item.title}" from your library? All watch history data for this show will be permanently deleted.`}
       />
@@ -452,35 +501,60 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
 function DetailEpisodeRow({
   mediaId,
   episode,
+  onToggleEpisode,
   onUpdate,
   disabled = false,
 }: {
   mediaId: number;
   episode: EpisodeWatchHistory;
+  onToggleEpisode?: (seasonNum: number, epNum: number, newWatched: boolean) => void;
   onUpdate: () => void;
   disabled?: boolean;
 }) {
   const [isWatched, setIsWatched] = useState(episode.is_watched);
+  const [isUpdating, setIsUpdating] = useState(false);
 
   useEffect(() => {
     setIsWatched(episode.is_watched);
   }, [episode.is_watched]);
 
-  const handleToggle = async () => {
-    if (disabled || !isAired) return;
-    const res = await toggleEpisodeWatchedAction(mediaId, episode.season_number, episode.episode_number);
-    if (res.error === "AUTH_REQUIRED") {
-      toast.error(res.message || "Please log in to update watch status.");
-      return;
-    }
-    if (res.success) {
-      setIsWatched(res.is_watched ?? false);
-      onUpdate();
-    }
-  };
-
   const today = new Date().toISOString().split("T")[0];
   const isAired = episode.air_date ? episode.air_date <= today : true;
+
+  const handleToggle = async () => {
+    if (disabled || isUpdating) return;
+    if (!isAired) {
+      toast.error(
+        `Episode ${episode.episode_number} has not aired yet (${episode.air_date}). You cannot mark un-aired episodes as watched.`
+      );
+      return;
+    }
+
+    const nextWatched = !isWatched;
+    setIsWatched(nextWatched);
+    if (onToggleEpisode) {
+      onToggleEpisode(episode.season_number, episode.episode_number, nextWatched);
+    }
+    setIsUpdating(true);
+
+    const res = await toggleEpisodeWatchedAction(mediaId, episode.season_number, episode.episode_number);
+    setIsUpdating(false);
+
+    if (res.error === "AUTH_REQUIRED") {
+      toast.error(res.message || "Please log in to update watch status.");
+      setIsWatched(!nextWatched);
+      if (onToggleEpisode) onToggleEpisode(episode.season_number, episode.episode_number, !nextWatched);
+      return;
+    }
+    if (res.error || !res.success) {
+      toast.error(res.message || "Unable to update episode watch status.");
+      setIsWatched(!nextWatched);
+      if (onToggleEpisode) onToggleEpisode(episode.season_number, episode.episode_number, !nextWatched);
+      return;
+    }
+    setIsWatched(res.is_watched ?? false);
+    onUpdate();
+  };
 
   return (
     <div
@@ -532,8 +606,8 @@ function DetailEpisodeRow({
               )}
             </div>
 
-            {/* Watch Checkbox Tooltip Button */}
-            {!disabled && (
+            {/* Watch Checkbox Tooltip Button (Only for aired episodes) */}
+            {!disabled && isAired && (
               <div className="flex-shrink-0 z-20">
                 <Tooltip>
                   <TooltipTrigger asChild>
@@ -542,18 +616,24 @@ function DetailEpisodeRow({
                         e.stopPropagation();
                         handleToggle();
                       }}
-                      disabled={!isAired}
+                      disabled={isUpdating}
                       className={`flex items-center gap-1 bg-transparent border-0 text-xs font-semibold p-0 transition-colors ${isWatched
                         ? "text-emerald-400 hover:text-emerald-300"
                         : "text-muted-foreground hover:text-foreground"
-                        } ${!isAired ? "opacity-40 cursor-not-allowed" : "cursor-pointer"}`}
+                        } ${isUpdating ? "opacity-60 cursor-not-allowed" : "cursor-pointer"}`}
                     >
-                      <Check className="w-3.5 h-3.5 stroke-[3]" />
-                      <span className="hidden lg:inline">{isWatched ? "Watched" : "Mark Watched"}</span>
+                      {isUpdating ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
+                      ) : (
+                        <Check className="w-3.5 h-3.5 stroke-[3]" />
+                      )}
+                      <span className="hidden lg:inline">
+                        {isUpdating ? "Updating..." : isWatched ? "Watched" : "Mark Watched"}
+                      </span>
                     </button>
                   </TooltipTrigger>
                   <TooltipContent>
-                    {isWatched ? "Mark Unwatched" : isAired ? "Mark Watched" : "Un-aired"}
+                    {isWatched ? "Mark Unwatched" : "Mark Watched"}
                   </TooltipContent>
                 </Tooltip>
               </div>

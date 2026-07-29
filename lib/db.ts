@@ -50,31 +50,38 @@ if (isVercel && fs.existsSync(bundledDbPath) && !fs.existsSync(DB_FILE)) {
   }
 }
 
-let clientInstance: Client | null = null;
-let initialized = false;
+const globalForDb = globalThis as unknown as {
+  libsqlClient?: Client;
+  schemaInitialized?: boolean;
+};
 
 export function getDb(): Client {
-  if (!clientInstance) {
+  if (!globalForDb.libsqlClient) {
     const remoteUrl = process.env.TURSO_DATABASE_URL || process.env.DATABASE_URL;
-    const authToken = process.env.TURSO_AUTH_TOKEN;
+    const authToken = process.env.TURSO_AUTH_TOKEN || process.env.DATABASE_AUTH_TOKEN;
 
-    if (remoteUrl) {
-      clientInstance = createClient({
-        url: remoteUrl,
-        authToken,
+    if (isProd || remoteUrl) {
+      if (!remoteUrl) {
+        console.warn(
+          "WARNING: Production mode (IS_PROD=true) is active but TURSO_DATABASE_URL environment variable is missing."
+        );
+      }
+      globalForDb.libsqlClient = createClient({
+        url: remoteUrl || `file:${DB_FILE.replace(/\\/g, "/")}`,
+        authToken: authToken || undefined,
       });
     } else {
-      clientInstance = createClient({
+      globalForDb.libsqlClient = createClient({
         url: `file:${DB_FILE.replace(/\\/g, "/")}`,
       });
     }
   }
-  return clientInstance;
+  return globalForDb.libsqlClient;
 }
 
 export async function ensureSchemaInitialized(): Promise<Client> {
   const client = getDb();
-  if (initialized) return client;
+  if (globalForDb.schemaInitialized) return client;
 
   await client.execute(`
     CREATE TABLE IF NOT EXISTS media_items (
@@ -219,7 +226,7 @@ export async function ensureSchemaInitialized(): Promise<Client> {
     });
   }
 
-  initialized = true;
+  globalForDb.schemaInitialized = true;
   return client;
 }
 
