@@ -172,49 +172,15 @@ export async function searchTmdb(query: string): Promise<TmdbSearchResult[]> {
             vote_average: item.vote_average,
           }));
 
-        if (results.length > 0) return results;
+        return results;
       }
     } catch (e) {
-      console.warn("TMDb API fetch error, using demo fallback:", e);
+      console.warn("TMDb API search fetch error:", e);
     }
   }
 
-  // Demo Fallback filter
-  const q = query.toLowerCase();
-  const matched = MOCK_DEMO_ITEMS.filter((item) =>
-    item.title.toLowerCase().includes(q)
-  );
-
-  if (matched.length > 0) {
-    return matched.map((item) => ({
-      id: item.tmdb_id,
-      title: item.title,
-      media_type: item.media_type,
-      poster_path: item.poster_fallback,
-      backdrop_path: item.backdrop_path,
-      overview: item.overview,
-      release_date: item.next_release_date || "2024-01-01",
-      vote_average: 8.7,
-      genres: item.genres,
-      runtime: item.runtime,
-    }));
-  }
-
-  // Generic fallback if user searches anything else in demo mode
-  return [
-    {
-      id: Math.floor(Math.random() * 900000) + 100000,
-      title: `${query.charAt(0).toUpperCase() + query.slice(1)} (Demo Match)`,
-      media_type: query.length % 2 === 0 ? "tv" : "movie",
-      poster_path: "https://images.unsplash.com/photo-1517604931442-7e0c8ed2963c?w=600&auto=format&fit=crop&q=80",
-      backdrop_path: "https://images.unsplash.com/photo-1574375927938-d5a98e8ffe85?w=1200&auto=format&fit=crop&q=80",
-      overview: `Demo overview for ${query}. Add this item to test your BingePulse media tracking library!`,
-      release_date: "2026-10-15",
-      vote_average: 8.4,
-      genres: "Action, Anime, Fantasy",
-      runtime: "24m / ep",
-    },
-  ];
+  // Return empty array if title isn't available or search returns no results
+  return [];
 }
 
 export async function fetchTmdbDetails(tmdbId: number, mediaType: MediaType, bypassCache: boolean = false) {
@@ -301,17 +267,24 @@ export async function fetchTmdbDetails(tmdbId: number, mediaType: MediaType, byp
             return a.episode_number - b.episode_number;
           });
 
-          // Match TMDb episodes to TVMaze season/episode numbering
+          // Create a lookup map for TVMaze episodes by S-E key and index
+          const tvmazeKeyMap = new Map<string, any>();
+          sortedTvmaze.forEach((tvEp) => {
+            tvmazeKeyMap.set(`${tvEp.season_number}-${tvEp.episode_number}`, tvEp);
+          });
+
+          // Match TMDb episodes to TVMaze episode air_date
           episodes = sortedTmdb.map((tmdbEp, idx) => {
-            const matchedTvmazeEp = sortedTvmaze[idx];
-            if (matchedTvmazeEp) {
-              return {
-                ...tmdbEp,
-                season_number: matchedTvmazeEp.season_number,
-                episode_number: matchedTvmazeEp.episode_number,
-              };
-            }
-            return tmdbEp;
+            const key = `${tmdbEp.season_number}-${tmdbEp.episode_number}`;
+            const matchedTvmazeEp = tvmazeKeyMap.get(key) || sortedTvmaze[idx];
+            const tvmazeAirDate = matchedTvmazeEp && matchedTvmazeEp.air_date ? matchedTvmazeEp.air_date : null;
+
+            return {
+              ...tmdbEp,
+              season_number: matchedTvmazeEp ? matchedTvmazeEp.season_number : tmdbEp.season_number,
+              episode_number: matchedTvmazeEp ? matchedTvmazeEp.episode_number : tmdbEp.episode_number,
+              air_date: tvmazeAirDate || tmdbEp.air_date,
+            };
           });
         } else {
           episodes = tmdbEps;

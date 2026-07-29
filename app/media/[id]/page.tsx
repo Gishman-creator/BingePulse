@@ -4,6 +4,7 @@ import { getAllMediaWithState } from "@/lib/db";
 import { MediaDetailView } from "./components/media-detail-view";
 import { fetchTmdbDetails } from "@/lib/tmdb";
 import { MediaType } from "@/lib/types";
+import { slugify } from "@/lib/date-utils";
 
 export const revalidate = 0;
 
@@ -14,10 +15,14 @@ interface PageProps {
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
   const { id: slug } = await params;
   const parts = slug.split("-");
+
+  if (parts.length < 3) return {};
+
   const mediaType: MediaType = parts[0] === "movie" ? "movie" : "tv";
   const mediaId = Number(parts[parts.length - 1]);
+  const urlSlugTitle = parts.slice(1, parts.length - 1).join("-");
 
-  if (isNaN(mediaId)) return {};
+  if (isNaN(mediaId) || !urlSlugTitle) return {};
 
   const allMedia = await getAllMediaWithState();
   let item = allMedia.find((m) => m.id === mediaId);
@@ -29,6 +34,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     try {
       const details = await fetchTmdbDetails(mediaId, mediaType);
       if (details && details.title) {
+        if (urlSlugTitle !== slugify(details.title)) return {};
         return {
           title: `${details.title} | BingePulse`,
         };
@@ -36,20 +42,29 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     } catch (e) {
       console.error("Error fetching dynamic details for metadata:", e);
     }
+  } else {
+    if (urlSlugTitle !== slugify(item.title)) return {};
+    return {
+      title: `${item.title} | BingePulse`,
+    };
   }
 
   return {
-    title: item ? `${item.title} | BingePulse` : "Title Details | BingePulse",
+    title: "Title Details | BingePulse",
   };
 }
 
 export default async function MediaDetailPage({ params }: PageProps) {
   const { id: slug } = await params;
   const parts = slug.split("-");
+
+  if (parts.length < 3) notFound();
+
   const mediaType: MediaType = parts[0] === "movie" ? "movie" : "tv";
   const mediaId = Number(parts[parts.length - 1]);
+  const urlSlugTitle = parts.slice(1, parts.length - 1).join("-");
 
-  if (isNaN(mediaId)) notFound();
+  if (isNaN(mediaId) || !urlSlugTitle) notFound();
 
   const allMedia = await getAllMediaWithState();
   let item = allMedia.find((m) => m.id === mediaId);
@@ -105,6 +120,12 @@ export default async function MediaDetailPage({ params }: PageProps) {
       watched_episodes_count: 0,
       total_episodes_count: details.episodes ? details.episodes.length : 0
     };
+  }
+
+  // Validate slugified title matches the URL slug
+  const expectedSlugTitle = slugify(item.title);
+  if (urlSlugTitle !== expectedSlugTitle) {
+    notFound();
   }
 
   return (

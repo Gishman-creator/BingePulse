@@ -31,7 +31,7 @@ export default function NotFound() {
       />
 
       {/* 404 Page Not Found heading in primary font and bold */}
-      <h1 className="font-heading font-black text-2xl sm:text-3xl text-foreground mb-1.5 mt-4">
+      <h1 className="font-heading font-black text-2xl sm:text-3xl text-foreground mb-1.5 mt-0">
         404 Page Not Found
       </h1>
 
