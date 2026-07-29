@@ -127,13 +127,29 @@ export async function toggleMovieWatchedAction(mediaId: number) {
   }
 
   const client = await ensureSchemaInitialized();
-  const currentRes = await client.execute({
-    sql: "SELECT is_movie_watched FROM user_watch_state WHERE media_id = ?",
+  const mediaRes = await client.execute({
+    sql: `SELECT m.title, m.next_release_date, w.is_movie_watched 
+          FROM media_items m 
+          LEFT JOIN user_watch_state w ON m.id = w.media_id 
+          WHERE m.id = ?`,
     args: [mediaId],
   });
 
-  const current = currentRes.rows[0];
-  const newStatus = current && Number(current.is_movie_watched) === 1 ? 0 : 1;
+  const media = mediaRes.rows[0] as any;
+  if (!media) return { success: false, message: "Media not found." };
+
+  const today = new Date().toISOString().split("T")[0];
+  const isUnreleased = media.next_release_date && media.next_release_date > today;
+  if (isUnreleased) {
+    return {
+      success: false,
+      error: "UNRELEASED_MOVIE",
+      message: `"${media.title}" has not released yet (${media.next_release_date}). You cannot mark unreleased movies as watched.`,
+    };
+  }
+
+  const current = media.is_movie_watched;
+  const newStatus = current && Number(current) === 1 ? 0 : 1;
 
   await client.execute({
     sql: `UPDATE user_watch_state 

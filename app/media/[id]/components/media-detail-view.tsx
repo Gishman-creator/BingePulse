@@ -145,10 +145,25 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
     checkAndSync();
   }, [item.id, item.media_type, item.episodes, router, isTracked]);
 
+  const todayStr = new Date().toISOString().split("T")[0];
+  const isMovieUnreleased =
+    item.media_type === "movie" &&
+    Boolean(item.next_release_date && item.next_release_date > todayStr);
+
   const handleToggleMovie = async () => {
+    if (isMovieUnreleased) {
+      toast.error(
+        `"${item.title}" has not released yet (${formatShortDate(item.next_release_date)}). You cannot mark unreleased movies as watched.`
+      );
+      return;
+    }
     const res = await toggleMovieWatchedAction(item.id);
     if (res.error === "AUTH_REQUIRED") {
       toast.error(res.message || "Please log in to update watch status.");
+      return;
+    }
+    if (res.error || !res.success) {
+      toast.error(res.message || "Unable to update watch status.");
       return;
     }
     if (res.success) {
@@ -247,11 +262,14 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
               </button>
             ) : (
               <>
-                {item.media_type === "movie" ? (
+                {item.media_type === "movie" && !isMovieUnreleased && (
                   <button
                     onClick={handleToggleMovie}
-                    className={`px-3 py-2 sm:px-4 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all shadow-md bg-black/60 hover:bg-black/85 border border-white/10 text-white backdrop-blur-md ${isMovieWatched ? "text-emerald-400 border-emerald-500/30" : ""
-                      }`}
+                    className={`px-3 py-2 sm:px-4 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all shadow-md bg-black/60 hover:bg-black/85 border backdrop-blur-md cursor-pointer ${
+                      isMovieWatched
+                        ? "border-emerald-500/30 text-emerald-400"
+                        : "border-white/10 text-white"
+                    }`}
                     title={isMovieWatched ? "Movie Watched" : "Mark Movie Watched"}
                   >
                     <CheckCircle2 className="w-4 h-4" />
@@ -259,7 +277,9 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
                       {isMovieWatched ? "Movie Watched" : "Mark Movie Watched"}
                     </span>
                   </button>
-                ) : (
+                )}
+
+                {item.media_type === "tv" && (
                   <div className="text-xs font-semibold text-white flex items-center gap-1.5 bg-black/60 backdrop-blur-md px-3.5 py-2 rounded-xl border border-white/10">
                     <LibraryBig className="w-4 h-4 text-primary" />
                     <span>
@@ -323,11 +343,15 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
                   </span>
                 )}
 
-                {item.status && item.status !== "Returning Series" && (
+                {isMovieUnreleased ? (
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/10 border border-amber-500/20 text-amber-400">
+                    Unreleased
+                  </span>
+                ) : item.status && item.status !== "Returning Series" && item.status !== "Released" ? (
                   <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-muted/40 border border-border/60 text-muted-foreground">
                     {item.status}
                   </span>
-                )}
+                ) : null}
 
                 {item.imdb_rating && (
                   <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30 flex items-center gap-1">
