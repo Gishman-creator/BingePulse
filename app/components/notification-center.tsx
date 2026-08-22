@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import toast from "react-hot-toast";
 import {
   Bell,
   CheckCheck,
@@ -40,17 +41,19 @@ export function NotificationCenter() {
     }
   };
 
-  // Perform updates check on first visit
+  // Perform updates check on daily visit
   useEffect(() => {
-    const runFirstVisitCheck = async () => {
-      const checked = localStorage.getItem("bingepulse_first_visit_checked");
-      if (!checked) {
+    const runDailyCheckup = async () => {
+      const today = new Date().toISOString().split("T")[0];
+      const lastCheck = localStorage.getItem("bingepulse_last_checkup_date");
+
+      if (lastCheck !== today) {
         setIsSyncing(true);
-        localStorage.setItem("bingepulse_first_visit_checked", "true");
+        localStorage.setItem("bingepulse_last_checkup_date", today);
         try {
           await checkForUpdatesAction();
         } catch (e) {
-          console.error("Error during first visit update check:", e);
+          console.error("Error during daily update check:", e);
         } finally {
           setIsSyncing(false);
           await loadNotifications();
@@ -61,7 +64,7 @@ export function NotificationCenter() {
       }
     };
 
-    runFirstVisitCheck();
+    runDailyCheckup();
   }, [router]);
 
   // Periodically refresh notifications (optional, e.g., on opening the dropdown)
@@ -85,23 +88,34 @@ export function NotificationCenter() {
   const unreadCount = notifications.filter((n) => !n.is_read).length;
 
   const handleMarkRead = async (id: number) => {
-    // Optimistic update
+    const res = await markNotificationReadAction(id);
+    if (res && !res.success) {
+      toast.error(res.message || "Please log in to manage notifications.");
+      return;
+    }
     setNotifications((prev) =>
       prev.map((n) => (n.id === id ? { ...n, is_read: true } : n))
     );
-    await markNotificationReadAction(id);
     router.refresh();
   };
 
   const handleMarkAllRead = async () => {
+    const res = await markAllNotificationsReadAction();
+    if (res && !res.success) {
+      toast.error(res.message || "Please log in to manage notifications.");
+      return;
+    }
     setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
-    await markAllNotificationsReadAction();
     router.refresh();
   };
 
   const handleClearAll = async () => {
+    const res = await clearAllNotificationsAction();
+    if (res && !res.success) {
+      toast.error(res.message || "Please log in to manage notifications.");
+      return;
+    }
     setNotifications([]);
-    await clearAllNotificationsAction();
     router.refresh();
   };
 

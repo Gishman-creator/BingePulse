@@ -1,17 +1,16 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
-import { CheckCircle2, Clapperboard, Film, Tv } from "lucide-react";
+import { CheckCircle2, Clapperboard, Tv } from "lucide-react";
 import { MediaWithWatchState } from "@/lib/types";
-import { getReleaseYear, getMediaLink } from "@/lib/date-utils";
-import { MediaCard } from "@/app/components/ui/media-card";
+import { DraggableCategoryGrid } from "@/app/components/ui/draggable-category-grid";
 
 interface CompletedGridProps {
   items: MediaWithWatchState[];
+  isLoggedIn?: boolean;
 }
 
-export function CompletedGrid({ items }: CompletedGridProps) {
+export function CompletedGrid({ items, isLoggedIn = false }: CompletedGridProps) {
   const [filter, setFilter] = useState<"all" | "movie" | "tv">("all");
 
   const filtered = items.filter((item) => {
@@ -67,16 +66,15 @@ export function CompletedGrid({ items }: CompletedGridProps) {
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
-          {filtered.map((item) => (
-            <MediaCard
-              key={item.id}
-              item={item}
-              hoverTextClass="group-hover:text-emerald-400"
-            />
-          ))}
-        </div>
+        <DraggableCategoryGrid
+          key={filter}
+          items={filtered}
+          isLoggedIn={isLoggedIn}
+          categoryKey={`completed_${filter}`}
+          hoverTextClass="group-hover:text-emerald-400"
+        />
       )}
     </div>
   );
 }
+

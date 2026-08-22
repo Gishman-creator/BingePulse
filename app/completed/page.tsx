@@ -1,22 +1,24 @@
 import { getAllMediaWithState } from "@/lib/db";
-import { CheckCircle2, Library, LibraryBig, Sparkles } from "lucide-react";
+import { getSessionUser } from "@/lib/auth-utils";
+import { LibraryBig } from "lucide-react";
 import { CompletedGrid } from "./components/completed-grid";
 
 export const revalidate = 0;
 
 export default async function CompletedPage() {
   const allMedia = await getAllMediaWithState();
+  const user = await getSessionUser();
+  const isLoggedIn = Boolean(user);
 
   const completedItems = allMedia.filter((m) => {
     if (m.media_type === "movie") {
-      return m.watch_state?.is_movie_watched;
+      return Boolean(m.watch_state?.is_movie_watched);
     } else {
-      return (
-        (m.total_episodes_count &&
+      return Boolean(
+        m.total_episodes_count &&
           m.watched_episodes_count &&
           m.total_episodes_count > 0 &&
-          m.watched_episodes_count === m.total_episodes_count) ||
-        m.status === "Ended"
+          m.watched_episodes_count === m.total_episodes_count
       );
     }
   });
@@ -40,7 +42,8 @@ export default async function CompletedPage() {
         </div>
       </div>
 
-      <CompletedGrid items={completedItems} />
+      <CompletedGrid items={completedItems} isLoggedIn={isLoggedIn} />
     </div>
   );
 }
+

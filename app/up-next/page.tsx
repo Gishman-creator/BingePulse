@@ -1,22 +1,31 @@
 import { getAllMediaWithState } from "@/lib/db";
-import { Flame, LibraryBig, Sparkles } from "lucide-react";
-import { UnwatchedMovieCard } from "./components/unwatched-movie-card";
-import { UnwatchedEpisodeList } from "./components/unwatched-episode-list";
+import { getSessionUser } from "@/lib/auth-utils";
+import { Flame, LibraryBig } from "lucide-react";
+import { DraggableCategoryGrid } from "@/app/components/ui/draggable-category-grid";
 
 export const revalidate = 0;
 
 export default async function UpNextPage() {
   const allMedia = await getAllMediaWithState();
+  const user = await getSessionUser();
+  const isLoggedIn = Boolean(user);
+  const today = new Date().toISOString().split("T")[0];
 
   const unwatchedMovies = allMedia.filter(
-    (m) => m.media_type === "movie" && !m.watch_state?.is_movie_watched && m.status === "Released"
+    (m) =>
+      m.media_type === "movie" &&
+      !m.watch_state?.is_movie_watched &&
+      m.status === "Released" &&
+      Boolean(m.next_release_date) &&
+      m.next_release_date! <= today
   );
 
   const unwatchedSeries = allMedia.filter(
     (m) => m.media_type === "tv" && Boolean(m.next_unwatched_episode)
   );
 
-  const totalUpNext = unwatchedMovies.length + unwatchedSeries.length;
+  const upNextItems = [...unwatchedSeries, ...unwatchedMovies];
+  const totalUpNext = upNextItems.length;
 
   return (
     <div className="space-y-8 animate-in fade-in duration-300">
@@ -46,15 +55,14 @@ export default async function UpNextPage() {
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
-          {unwatchedSeries.map((series) => (
-            <UnwatchedEpisodeList key={series.id} series={series} />
-          ))}
-          {unwatchedMovies.map((movie) => (
-            <UnwatchedMovieCard key={movie.id} movie={movie} />
-          ))}
-        </div>
+        <DraggableCategoryGrid
+          items={upNextItems}
+          isLoggedIn={isLoggedIn}
+          categoryKey="up_next"
+          hoverTextClass="group-hover:text-primary"
+        />
       )}
     </div>
   );
 }
+

@@ -20,30 +20,40 @@ export default async function HomeHubPage() {
 
   // Up Next Queue items
   const upNextMovies = allMedia.filter(
-    (m) => m.media_type === "movie" && !m.watch_state?.is_movie_watched && m.status === "Released"
+    (m) =>
+      m.media_type === "movie" &&
+      !m.watch_state?.is_movie_watched &&
+      m.status === "Released" &&
+      Boolean(m.next_release_date) &&
+      m.next_release_date! <= today
   );
   const upNextSeries = allMedia.filter(
     (m) => m.media_type === "tv" && Boolean(m.next_unwatched_episode)
   );
-  const upNextCount = upNextMovies.length + upNextSeries.length;
+  const upNextList = [...upNextSeries, ...upNextMovies];
+  const upNextCount = upNextList.length;
 
   // Tracked Series
   const trackedSeries = allMedia.filter((m) => m.media_type === "tv");
 
   // Completed
   const completedItems = allMedia.filter((m) => {
-    if (m.media_type === "movie") return m.watch_state?.is_movie_watched;
-    return (
-      (m.total_episodes_count &&
+    if (m.media_type === "movie") return Boolean(m.watch_state?.is_movie_watched);
+    return Boolean(
+      m.total_episodes_count &&
         m.watched_episodes_count &&
         m.total_episodes_count > 0 &&
-        m.watched_episodes_count === m.total_episodes_count) ||
-      m.status === "Ended"
+        m.watched_episodes_count === m.total_episodes_count
     );
   });
 
   // Radar
   const radarItems = allMedia.filter((m) => {
+    if (m.media_type === "movie") {
+      if (m.status !== "Released") return true;
+      if (m.next_release_date && m.next_release_date > today) return true;
+      return false;
+    }
     if (m.next_release_date && m.next_release_date > today) return true;
     if (m.status === "In Production" || m.status === "Planned") return true;
     return false;
@@ -171,12 +181,7 @@ export default async function HomeHubPage() {
           </div>
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
-            {allMedia
-              .filter(
-                (m) =>
-                  (m.media_type === "movie" && !m.watch_state?.is_movie_watched && m.status === "Released") ||
-                  (m.media_type === "tv" && Boolean(m.next_unwatched_episode))
-              )
+            {upNextList
               .slice(0, 5)
               .map((item) => (
                 <MediaCard key={item.id} item={item} hoverTextClass="group-hover:text-primary" />

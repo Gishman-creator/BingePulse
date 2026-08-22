@@ -414,20 +414,39 @@ export async function syncAiredEpisodesAction(mediaId: number) {
 }
 
 export async function checkForUpdatesAction() {
-  const user = await getSessionUser();
-  if (!user) {
-    return { success: false, error: "AUTH_REQUIRED", message: "Please log in to check updates." };
-  }
-
   const client = await ensureSchemaInitialized();
   const allMedia = await getAllMediaWithState();
   const today = new Date().toISOString().split("T")[0];
+
+  // Fetch existing notifications to avoid duplicating aired episode / movie notifications
+  const existingNotifications = await getNotifications();
+  const notifiedKeys = new Set(
+    existingNotifications.map((n) => `${n.media_id}_${n.title}_${n.message}`)
+  );
 
   let newNotificationsCount = 0;
 
   for (const item of allMedia) {
     try {
       if (item.media_type === "tv") {
+        // 1. Check existing episodes for recently aired ones that haven't been notified yet
+        if (item.episodes) {
+          for (const ep of item.episodes) {
+            if (ep.air_date && ep.air_date <= today && !ep.is_watched) {
+              const notificationTitle = `Episode Aired: ${item.title}`;
+              const notificationMsg = `Season ${ep.season_number} Episode ${ep.episode_number} ("${ep.name || 'Episode ' + ep.episode_number}") aired on ${ep.air_date}.`;
+              const key = `${item.id}_${notificationTitle}_${notificationMsg}`;
+
+              if (!notifiedKeys.has(key)) {
+                await createNotification(notificationTitle, notificationMsg, "episode_air", item.id);
+                notifiedKeys.add(key);
+                newNotificationsCount++;
+              }
+            }
+          }
+        }
+
+        // 2. Fetch TMDb updates for new seasons or episodes
         const details = await fetchTmdbDetails(item.tmdb_id, "tv", true);
         if (!details || !details.episodes) continue;
 
@@ -459,6 +478,17 @@ export async function checkForUpdatesAction() {
             const hasSeasonAlready = item.episodes?.some((e) => e.season_number === ep.season_number);
             if (!hasSeasonAlready) {
               addedNewSeason = true;
+            }
+
+            if (ep.air_date && ep.air_date <= today) {
+              const nTitle = `Episode Aired: ${item.title}`;
+              const nMsg = `Season ${ep.season_number} Episode ${ep.episode_number} ("${ep.name || 'Episode ' + ep.episode_number}") aired on ${ep.air_date}.`;
+              const nKey = `${item.id}_${nTitle}_${nMsg}`;
+              if (!notifiedKeys.has(nKey)) {
+                await createNotification(nTitle, nMsg, "episode_air", item.id);
+                notifiedKeys.add(nKey);
+                newNotificationsCount++;
+              }
             }
           } else {
             const currentEp = item.episodes?.find(
@@ -524,13 +554,15 @@ export async function checkForUpdatesAction() {
               args: [details.status, details.next_release_date, item.id],
             });
 
-            await createNotification(
-              `Movie Released: ${item.title}`,
-              `"${item.title}" is now released! It has been moved to your Up Next queue.`,
-              "movie_release",
-              item.id
-            );
-            newNotificationsCount++;
+            const relTitle = `Movie Released: ${item.title}`;
+            const relMsg = `"${item.title}" is now released! It has been moved to your Up Next queue.`;
+            const relKey = `${item.id}_${relTitle}_${relMsg}`;
+
+            if (!notifiedKeys.has(relKey)) {
+              await createNotification(relTitle, relMsg, "movie_release", item.id);
+              notifiedKeys.add(relKey);
+              newNotificationsCount++;
+            }
           } else if (details.next_release_date && item.next_release_date !== details.next_release_date) {
             await client.execute({
               sql: "UPDATE media_items SET next_release_date = ? WHERE id = ?",
@@ -568,24 +600,40 @@ export async function getNotificationsAction() {
 }
 
 export async function markNotificationReadAction(id: number) {
+  const user = await getSessionUser();
+  if (!user) {
+    return { success: false, error: "AUTH_REQUIRED", message: "Please log in to manage notifications." };
+  }
   await markNotificationRead(id);
   revalidatePath("/");
   return { success: true };
 }
 
 export async function markAllNotificationsReadAction() {
+  const user = await getSessionUser();
+  if (!user) {
+    return { success: false, error: "AUTH_REQUIRED", message: "Please log in to manage notifications." };
+  }
   await markAllNotificationsRead();
   revalidatePath("/");
   return { success: true };
 }
 
 export async function deleteNotificationAction(id: number) {
+  const user = await getSessionUser();
+  if (!user) {
+    return { success: false, error: "AUTH_REQUIRED", message: "Please log in to manage notifications." };
+  }
   await deleteNotification(id);
   revalidatePath("/");
   return { success: true };
 }
 
 export async function clearAllNotificationsAction() {
+  const user = await getSessionUser();
+  if (!user) {
+    return { success: false, error: "AUTH_REQUIRED", message: "Please log in to manage notifications." };
+  }
   await clearAllNotifications();
   revalidatePath("/");
   return { success: true };

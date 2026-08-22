@@ -87,7 +87,6 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
   const [isMovieWatched, setIsMovieWatched] = useState(
     item.watch_state?.is_movie_watched || false
   );
-  const [activeSeason, setActiveSeason] = useState(1);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isTracking, setIsTracking] = useState(false);
   const [isMarkingSeason, setIsMarkingSeason] = useState(false);
@@ -211,6 +210,24 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
   const seasonNumbers = Object.keys(episodesBySeason)
     .map(Number)
     .sort((a, b) => a - b);
+
+  // Auto-select season: Default to the first season with unwatched episodes, or the lowest available season
+  const defaultSeason = (() => {
+    if (seasonNumbers.length === 0) return 1;
+    const firstUnwatchedSeason = seasonNumbers.find((sNum) =>
+      episodesBySeason[sNum]?.some((ep) => !ep.is_watched)
+    );
+    return firstUnwatchedSeason !== undefined ? firstUnwatchedSeason : seasonNumbers[0];
+  })();
+
+  const [activeSeason, setActiveSeason] = useState(defaultSeason);
+
+  // Keep activeSeason valid if item or seasons change
+  useEffect(() => {
+    if (seasonNumbers.length > 0 && !seasonNumbers.includes(activeSeason)) {
+      setActiveSeason(defaultSeason);
+    }
+  }, [item.id, seasonNumbers, defaultSeason, activeSeason]);
 
   const currentSeasonEpisodes = episodesBySeason[activeSeason] || [];
 

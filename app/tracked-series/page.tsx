@@ -1,11 +1,14 @@
 import { getAllMediaWithState } from "@/lib/db";
-import { Tv, Sparkles, LibraryBig } from "lucide-react";
-import { SeriesCard } from "./components/series-card";
+import { getSessionUser } from "@/lib/auth-utils";
+import { Tv, LibraryBig } from "lucide-react";
+import { DraggableCategoryGrid } from "@/app/components/ui/draggable-category-grid";
 
 export const revalidate = 0;
 
 export default async function TrackedSeriesPage() {
   const allMedia = await getAllMediaWithState();
+  const user = await getSessionUser();
+  const isLoggedIn = Boolean(user);
 
   const seriesList = allMedia.filter((m) => m.media_type === "tv");
 
@@ -37,12 +40,14 @@ export default async function TrackedSeriesPage() {
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
-          {seriesList.map((series) => (
-            <SeriesCard key={series.id} series={series} />
-          ))}
-        </div>
+        <DraggableCategoryGrid
+          items={seriesList}
+          isLoggedIn={isLoggedIn}
+          categoryKey="tracked_series"
+          hoverTextClass="group-hover:text-primary"
+        />
       )}
     </div>
   );
 }
+

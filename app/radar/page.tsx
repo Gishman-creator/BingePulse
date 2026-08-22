@@ -1,14 +1,24 @@
 import { getAllMediaWithState } from "@/lib/db";
-import { LibraryBig, Radar, Sparkles } from "lucide-react";
-import { UpcomingReleaseCard } from "./components/upcoming-release-card";
+import { getSessionUser } from "@/lib/auth-utils";
+import { LibraryBig, Radar } from "lucide-react";
+import { DraggableCategoryGrid } from "@/app/components/ui/draggable-category-grid";
 
 export const revalidate = 0;
 
 export default async function RadarPage() {
   const allMedia = await getAllMediaWithState();
+  const user = await getSessionUser();
+  const isLoggedIn = Boolean(user);
   const today = new Date().toISOString().split("T")[0];
 
   const radarItems = allMedia.filter((m) => {
+    // Movies that are unreleased or have future release date
+    if (m.media_type === "movie") {
+      if (m.status !== "Released") return true;
+      if (m.next_release_date && m.next_release_date > today) return true;
+      return false;
+    }
+    // TV shows in production, planned, or with future release date
     if (m.next_release_date && m.next_release_date > today) return true;
     if (m.status === "In Production" || m.status === "Planned") return true;
     return false;
@@ -42,12 +52,14 @@ export default async function RadarPage() {
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
-          {radarItems.map((media) => (
-            <UpcomingReleaseCard key={media.id} media={media} />
-          ))}
-        </div>
+        <DraggableCategoryGrid
+          items={radarItems}
+          isLoggedIn={isLoggedIn}
+          categoryKey="radar"
+          hoverTextClass="group-hover:text-purple-400"
+        />
       )}
     </div>
   );
 }
+
