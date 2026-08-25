@@ -17,6 +17,9 @@ interface MediaCardProps {
   onDragOver?: (e: React.DragEvent) => void;
   onDrop?: (e: React.DragEvent) => void;
   onDragEnd?: (e: React.DragEvent) => void;
+  onTouchStart?: (e: React.TouchEvent) => void;
+  onTouchMove?: (e: React.TouchEvent) => void;
+  onTouchEnd?: (e: React.TouchEvent) => void;
   isDragging?: boolean;
 }
 
@@ -29,6 +32,9 @@ export function MediaCard({
   onDragOver,
   onDrop,
   onDragEnd,
+  onTouchStart,
+  onTouchMove,
+  onTouchEnd,
   isDragging = false,
 }: MediaCardProps) {
   return (
@@ -67,7 +73,19 @@ export function MediaCard({
                 e.stopPropagation();
                 if (onDragEnd) onDragEnd(e);
               }}
-              className="absolute top-2 right-2 p-1.5 rounded-lg bg-black/70 backdrop-blur-md text-white/90 hover:text-white hover:bg-black/90 transition-all border border-white/20 shadow-md cursor-grab active:cursor-grabbing z-30 select-none"
+              onTouchStart={(e) => {
+                e.stopPropagation();
+                if (onTouchStart) onTouchStart(e);
+              }}
+              onTouchMove={(e) => {
+                e.stopPropagation();
+                if (onTouchMove) onTouchMove(e);
+              }}
+              onTouchEnd={(e) => {
+                e.stopPropagation();
+                if (onTouchEnd) onTouchEnd(e);
+              }}
+              className="absolute top-2 right-2 p-1.5 rounded-lg bg-black/70 backdrop-blur-md text-white/90 hover:text-white hover:bg-black/90 transition-all border border-white/20 shadow-md cursor-grab active:cursor-grabbing z-30 select-none touch-none"
               title="Drag to rearrange card"
               onClick={(e) => {
                 e.preventDefault();

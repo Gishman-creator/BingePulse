@@ -99,6 +99,47 @@ export function DraggableCategoryGrid({
     setDraggedIndex(null);
   };
 
+  // Mobile Phone Touch Drag Handlers
+  const handleTouchStart = (index: number) => (e: React.TouchEvent) => {
+    if (!isLoggedIn) return;
+    setDraggedIndex(index);
+    lastSwapTimeRef.current = Date.now();
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    if (!isLoggedIn || draggedIndex === null) return;
+    const touch = e.touches[0];
+    if (!touch) return;
+
+    const targetEl = document.elementFromPoint(touch.clientX, touch.clientY);
+    if (!targetEl) return;
+
+    const cardEl = targetEl.closest("[data-card-index]") as HTMLElement | null;
+    if (!cardEl) return;
+
+    const targetIndexStr = cardEl.getAttribute("data-card-index");
+    if (targetIndexStr === null) return;
+    const targetIndex = parseInt(targetIndexStr, 10);
+
+    const now = Date.now();
+    if (targetIndex !== draggedIndex && now - lastSwapTimeRef.current > 200) {
+      lastSwapTimeRef.current = now;
+      setOrderedItems((prev) => {
+        const updated = [...prev];
+        const [movedItem] = updated.splice(draggedIndex, 1);
+        updated.splice(targetIndex, 0, movedItem);
+        return updated;
+      });
+      setDraggedIndex(targetIndex);
+    }
+  };
+
+  const handleTouchEnd = () => {
+    if (!isLoggedIn) return;
+    saveOrder(orderedItems);
+    setDraggedIndex(null);
+  };
+
   if (orderedItems.length === 0) return null;
 
   return (
@@ -106,6 +147,7 @@ export function DraggableCategoryGrid({
       {orderedItems.map((item, index) => (
         <div
           key={item.id}
+          data-card-index={index}
           className="w-full transition-all duration-300 ease-out transform"
         >
           <MediaCard
@@ -117,6 +159,9 @@ export function DraggableCategoryGrid({
             onDragOver={handleDragOver(index)}
             onDrop={handleDrop}
             onDragEnd={handleDragEnd}
+            onTouchStart={handleTouchStart(index)}
+            onTouchMove={handleTouchMove}
+            onTouchEnd={handleTouchEnd}
             isDragging={draggedIndex === index}
           />
         </div>
