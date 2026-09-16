@@ -7,13 +7,17 @@ import {
   getNotifications,
   createNotification,
   markNotificationRead,
+  markNotificationUnread,
   markAllNotificationsRead,
   clearAllNotifications,
   deleteNotification,
+  getLastCheckupDate,
+  setLastCheckupDate,
 } from "@/lib/db";
 import { searchTmdb, fetchTmdbDetails, MOCK_DEMO_ITEMS } from "@/lib/tmdb";
 import { MediaType } from "@/lib/types";
 import { getSessionUser } from "@/lib/auth-utils";
+import { formatShortDate } from "@/lib/date-utils";
 
 export async function searchTmdbAction(query: string) {
   if (!query || query.trim() === "") return [];
@@ -64,8 +68,8 @@ export async function addMediaAction(tmdbId: number, mediaType: MediaType) {
   }
 
   await client.execute({
-    sql: `INSERT INTO media_items (id, tmdb_id, media_type, title, poster_path, backdrop_path, overview, status, next_release_date, genres, runtime, imdb_rating, tomatoes_rating, metacritic_rating)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    sql: `INSERT INTO media_items (id, tmdb_id, media_type, title, poster_path, backdrop_path, overview, status, next_release_date, genres, runtime, imdb_rating, tomatoes_rating, popcorn_rating, tmdb_rating, anime_rating, metacritic_rating, certification, age_rating)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     args: [
       mediaId,
       details.tmdb_id,
@@ -80,7 +84,12 @@ export async function addMediaAction(tmdbId: number, mediaType: MediaType) {
       details.runtime || null,
       details.imdb_rating || null,
       details.tomatoes_rating || null,
+      details.popcorn_rating || null,
+      details.tmdb_rating || null,
+      details.anime_rating || null,
       details.metacritic_rating || null,
+      details.certification || null,
+      details.age_rating || null,
     ],
   });
 
@@ -413,12 +422,32 @@ export async function syncAiredEpisodesAction(mediaId: number) {
   return { success: true };
 }
 
-export async function checkForUpdatesAction() {
+export async function checkForUpdatesAction(force: boolean = false) {
+  // 1. Verify user is logged in
+  const user = await getSessionUser();
+  if (!user) {
+    return { success: false, skipped: true, message: "User is not logged in." };
+  }
+
   const client = await ensureSchemaInitialized();
-  const allMedia = await getAllMediaWithState();
+  const lastCheckup = await getLastCheckupDate();
   const today = new Date().toISOString().split("T")[0];
 
-  // Fetch existing notifications to avoid duplicating aired episode / movie notifications
+  // 2. If not forced and already checked up today in DB, skip
+  if (!force && lastCheckup === today) {
+    const latestNotifications = await getNotifications();
+    return {
+      success: true,
+      skipped: true,
+      message: "Already checked up for today.",
+      newNotificationsCount: 0,
+      notifications: latestNotifications,
+    };
+  }
+
+  const allMedia = await getAllMediaWithState();
+
+  // Fetch existing notifications to avoid duplicating notifications
   const existingNotifications = await getNotifications();
   const notifiedKeys = new Set(
     existingNotifications.map((n) => `${n.media_id}_${n.title}_${n.message}`)
@@ -426,13 +455,32 @@ export async function checkForUpdatesAction() {
 
   let newNotificationsCount = 0;
 
+  // Air date check function:
+  // - If lastCheckup was null (first time): ONLY check for air dates matching today (never historical episodes!)
+  // - If lastCheckup is set: check dates between lastCheckup and today (lastCheckup < airDate <= today)
+  // - If forced on the same day: check airDate === today
+  const isEligibleDate = (dateStr: string | null | undefined): boolean => {
+    if (!dateStr) return false;
+    if (!lastCheckup || lastCheckup === today) {
+      return dateStr === today;
+    }
+    return dateStr > lastCheckup && dateStr <= today;
+  };
+
   for (const item of allMedia) {
     try {
+      const itemTrackedDate = item.created_at ? String(item.created_at).split("T")[0].split(" ")[0] : today;
+
       if (item.media_type === "tv") {
         // 1. Check existing episodes for recently aired ones that haven't been notified yet
         if (item.episodes) {
           for (const ep of item.episodes) {
-            if (ep.air_date && ep.air_date <= today && !ep.is_watched) {
+            // When a new title is added, don't show that its past episodes have aired
+            if (ep.air_date && ep.air_date <= itemTrackedDate) {
+              continue;
+            }
+
+            if (ep.air_date && isEligibleDate(ep.air_date) && !ep.is_watched) {
               const notificationTitle = `Episode Aired: ${item.title}`;
               const notificationMsg = `Season ${ep.season_number} Episode ${ep.episode_number} ("${ep.name || 'Episode ' + ep.episode_number}") aired on ${ep.air_date}.`;
               const key = `${item.id}_${notificationTitle}_${notificationMsg}`;
@@ -480,9 +528,11 @@ export async function checkForUpdatesAction() {
               addedNewSeason = true;
             }
 
-            if (ep.air_date && ep.air_date <= today) {
+            // Never notify for past episodes that aired on or before the title was tracked
+            if (ep.air_date && ep.air_date > itemTrackedDate && isEligibleDate(ep.air_date)) {
               const nTitle = `Episode Aired: ${item.title}`;
-              const nMsg = `Season ${ep.season_number} Episode ${ep.episode_number} ("${ep.name || 'Episode ' + ep.episode_number}") aired on ${ep.air_date}.`;
+              const formattedDate = formatShortDate(ep.air_date);
+              const nMsg = `Season ${ep.season_number} Episode ${ep.episode_number} ("${ep.name || 'Episode ' + ep.episode_number}") aired on ${formattedDate}.`;
               const nKey = `${item.id}_${nTitle}_${nMsg}`;
               if (!notifiedKeys.has(nKey)) {
                 await createNotification(nTitle, nMsg, "episode_air", item.id);
@@ -509,10 +559,11 @@ export async function checkForUpdatesAction() {
                 ],
               });
 
-              if (!currentEp.air_date && ep.air_date) {
+              if (!currentEp.air_date && ep.air_date && ep.air_date >= today && ep.air_date > itemTrackedDate) {
+                const formattedDate = formatShortDate(ep.air_date);
                 await createNotification(
                   `Air Date Announced for ${item.title}`,
-                  `Season ${ep.season_number} Episode ${ep.episode_number} ("${ep.name || 'Episode ' + ep.episode_number}") is scheduled to air on ${ep.air_date}.`,
+                  `Season ${ep.season_number} Episode ${ep.episode_number} ("${ep.name || 'Episode ' + ep.episode_number}") is scheduled to air on ${formattedDate}.`,
                   "episode_air",
                   item.id
                 );
@@ -522,22 +573,25 @@ export async function checkForUpdatesAction() {
           }
         }
 
-        if (addedNewSeason) {
-          await createNotification(
-            `New Season for ${item.title}`,
-            `A new season has been detected! Season episodes have been added to your tracker.`,
-            "new_season",
-            item.id
-          );
-          newNotificationsCount++;
-        } else if (newEpisodesCount > 0) {
-          await createNotification(
-            `New Episodes for ${item.title}`,
-            `${newEpisodesCount} new episode(s) have been added to your tracker.`,
-            "new_season",
-            item.id
-          );
-          newNotificationsCount++;
+        // Only notify new season/episodes if the title wasn't just tracked today and not the initial checkup
+        if (itemTrackedDate < today && lastCheckup !== null) {
+          if (addedNewSeason) {
+            await createNotification(
+              `New Season for ${item.title}`,
+              `A new season has been detected! Season episodes have been added to your tracker.`,
+              "new_season",
+              item.id
+            );
+            newNotificationsCount++;
+          } else if (newEpisodesCount > 0) {
+            await createNotification(
+              `New Episodes for ${item.title}`,
+              `${newEpisodesCount} new episode(s) have been added to your tracker.`,
+              "new_season",
+              item.id
+            );
+            newNotificationsCount++;
+          }
         }
       } else if (item.media_type === "movie") {
         const isWatched = item.watch_state?.is_movie_watched;
@@ -554,14 +608,20 @@ export async function checkForUpdatesAction() {
               args: [details.status, details.next_release_date, item.id],
             });
 
-            const relTitle = `Movie Released: ${item.title}`;
-            const relMsg = `"${item.title}" is now released! It has been moved to your Up Next queue.`;
-            const relKey = `${item.id}_${relTitle}_${relMsg}`;
+            // If the movie was tracked today and already released in the past, don't notify
+            const wasReleasedInPast = details.next_release_date ? details.next_release_date <= itemTrackedDate : itemTrackedDate === today;
+            const releaseDateMatches = details.next_release_date ? isEligibleDate(details.next_release_date) : wasNotReleased;
 
-            if (!notifiedKeys.has(relKey)) {
-              await createNotification(relTitle, relMsg, "movie_release", item.id);
-              notifiedKeys.add(relKey);
-              newNotificationsCount++;
+            if (releaseDateMatches && !wasReleasedInPast) {
+              const relTitle = `Movie Released: ${item.title}`;
+              const relMsg = `"${item.title}" is now released! It has been moved to your Up Next queue.`;
+              const relKey = `${item.id}_${relTitle}_${relMsg}`;
+
+              if (!notifiedKeys.has(relKey)) {
+                await createNotification(relTitle, relMsg, "movie_release", item.id);
+                notifiedKeys.add(relKey);
+                newNotificationsCount++;
+              }
             }
           } else if (details.next_release_date && item.next_release_date !== details.next_release_date) {
             await client.execute({
@@ -569,10 +629,11 @@ export async function checkForUpdatesAction() {
               args: [details.next_release_date, item.id],
             });
 
-            if (!item.next_release_date && details.next_release_date) {
+            if (!item.next_release_date && details.next_release_date && details.next_release_date >= today && details.next_release_date > itemTrackedDate) {
+              const formattedDate = formatShortDate(details.next_release_date);
               await createNotification(
                 `Release Date Confirmed: ${item.title}`,
-                `"${item.title}" has a confirmed release date of ${details.next_release_date}.`,
+                `"${item.title}" has a confirmed release date of ${formattedDate}.`,
                 "movie_release",
                 item.id
               );
@@ -586,13 +647,18 @@ export async function checkForUpdatesAction() {
     }
   }
 
+  // Update checkup date in the database to today
+  await setLastCheckupDate(today);
+
   if (newNotificationsCount > 0) {
     revalidatePath("/");
     revalidatePath("/up-next");
     revalidatePath("/radar");
+    revalidatePath("/notifications");
   }
 
-  return { success: true, newNotificationsCount };
+  const latestNotifications = await getNotifications();
+  return { success: true, newNotificationsCount, notifications: latestNotifications };
 }
 
 export async function getNotificationsAction() {
@@ -605,6 +671,16 @@ export async function markNotificationReadAction(id: number) {
     return { success: false, error: "AUTH_REQUIRED", message: "Please log in to manage notifications." };
   }
   await markNotificationRead(id);
+  revalidatePath("/");
+  return { success: true };
+}
+
+export async function markNotificationUnreadAction(id: number) {
+  const user = await getSessionUser();
+  if (!user) {
+    return { success: false, error: "AUTH_REQUIRED", message: "Please log in to manage notifications." };
+  }
+  await markNotificationUnread(id);
   revalidatePath("/");
   return { success: true };
 }

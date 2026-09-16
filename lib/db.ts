@@ -12,6 +12,7 @@ import {
   NotificationItem,
   User,
 } from "./types";
+import { formatNotificationMessage } from "./date-utils";
 
 const isProd =
   process.env.IS_PROD === "true" ||
@@ -50,9 +51,11 @@ if (isVercel && fs.existsSync(bundledDbPath) && !fs.existsSync(DB_FILE)) {
   }
 }
 
+const CURRENT_SCHEMA_VERSION = 3;
+
 const globalForDb = globalThis as unknown as {
   libsqlClient?: Client;
-  schemaInitialized?: boolean;
+  schemaVersion?: number;
 };
 
 export function getDb(): Client {
@@ -81,7 +84,7 @@ export function getDb(): Client {
 
 export async function ensureSchemaInitialized(): Promise<Client> {
   const client = getDb();
-  if (globalForDb.schemaInitialized) return client;
+  if (globalForDb.schemaVersion === CURRENT_SCHEMA_VERSION) return client;
 
   await client.execute(`
     CREATE TABLE IF NOT EXISTS media_items (
@@ -122,6 +125,26 @@ export async function ensureSchemaInitialized(): Promise<Client> {
 
   try {
     await client.execute("ALTER TABLE media_items ADD COLUMN metacritic_rating TEXT");
+  } catch (e) { }
+
+  try {
+    await client.execute("ALTER TABLE media_items ADD COLUMN popcorn_rating TEXT");
+  } catch (e) { }
+
+  try {
+    await client.execute("ALTER TABLE media_items ADD COLUMN tmdb_rating TEXT");
+  } catch (e) { }
+
+  try {
+    await client.execute("ALTER TABLE media_items ADD COLUMN anime_rating TEXT");
+  } catch (e) { }
+
+  try {
+    await client.execute("ALTER TABLE media_items ADD COLUMN certification TEXT");
+  } catch (e) { }
+
+  try {
+    await client.execute("ALTER TABLE media_items ADD COLUMN age_rating INTEGER");
   } catch (e) { }
 
   await client.execute(`
@@ -171,9 +194,15 @@ export async function ensureSchemaInitialized(): Promise<Client> {
         notify_browser BOOLEAN DEFAULT 1,
         notify_on_release_day BOOLEAN DEFAULT 1,
         notify_days_before INTEGER DEFAULT 1,
-        default_view TEXT DEFAULT 'grid'
+        default_view TEXT DEFAULT 'grid',
+        last_checkup_date TEXT DEFAULT NULL
     );
   `);
+
+  try {
+    await client.execute("ALTER TABLE user_settings ADD COLUMN last_checkup_date TEXT");
+  } catch (e) { }
+
 
   const settingsRes = await client.execute("SELECT COUNT(*) as count FROM user_settings");
   const count = Number(settingsRes.rows[0]?.count || 0);
@@ -226,7 +255,7 @@ export async function ensureSchemaInitialized(): Promise<Client> {
     });
   }
 
-  globalForDb.schemaInitialized = true;
+  globalForDb.schemaVersion = CURRENT_SCHEMA_VERSION;
   return client;
 }
 
@@ -327,8 +356,55 @@ export async function getUserSettings(): Promise<UserSettings> {
     notify_on_release_day: Boolean(raw.notify_on_release_day),
     notify_days_before: Number(raw.notify_days_before),
     default_view: raw.default_view === "compact" ? "compact" : "grid",
+    last_checkup_date: raw.last_checkup_date ? String(raw.last_checkup_date) : null,
   };
 }
+
+export async function getLastCheckupDate(): Promise<string | null> {
+  const client = await ensureSchemaInitialized();
+  try {
+    const res = await client.execute("SELECT last_checkup_date FROM user_settings WHERE id = 1");
+    const raw = res.rows[0] as any;
+    return raw?.last_checkup_date ? String(raw.last_checkup_date) : null;
+  } catch (e: any) {
+    if (String(e).includes("no such column") || e?.message?.includes("last_checkup_date")) {
+      try {
+        await client.execute("ALTER TABLE user_settings ADD COLUMN last_checkup_date TEXT");
+        const res = await client.execute("SELECT last_checkup_date FROM user_settings WHERE id = 1");
+        const raw = res.rows[0] as any;
+        return raw?.last_checkup_date ? String(raw.last_checkup_date) : null;
+      } catch (inner) {
+        console.error("Failed to migrate last_checkup_date column:", inner);
+      }
+    }
+    return null;
+  }
+}
+
+export async function setLastCheckupDate(date: string): Promise<void> {
+  const client = await ensureSchemaInitialized();
+  try {
+    await client.execute({
+      sql: "UPDATE user_settings SET last_checkup_date = ? WHERE id = 1",
+      args: [date],
+    });
+  } catch (e: any) {
+    if (String(e).includes("no such column") || e?.message?.includes("last_checkup_date")) {
+      try {
+        await client.execute("ALTER TABLE user_settings ADD COLUMN last_checkup_date TEXT");
+        await client.execute({
+          sql: "UPDATE user_settings SET last_checkup_date = ? WHERE id = 1",
+          args: [date],
+        });
+      } catch (inner) {
+        console.error("Failed to migrate and set last_checkup_date:", inner);
+      }
+    } else {
+      throw e;
+    }
+  }
+}
+
 
 export async function updateUserSettings(settings: Partial<UserSettings>): Promise<UserSettings> {
   const client = await ensureSchemaInitialized();
@@ -376,13 +452,31 @@ export async function resetDatabase() {
 
 export async function getNotifications(): Promise<NotificationItem[]> {
   const client = await ensureSchemaInitialized();
-  const res = await client.execute("SELECT * FROM notifications ORDER BY created_at DESC");
+  const res = await client.execute(`
+    SELECT 
+      n.id,
+      n.title,
+      n.message,
+      n.type,
+      n.media_id,
+      n.is_read,
+      n.created_at,
+      m.poster_path,
+      m.title AS media_title,
+      m.media_type
+    FROM notifications n
+    LEFT JOIN media_items m ON n.media_id = m.id
+    ORDER BY n.created_at DESC
+  `);
   return res.rows.map((row: any) => ({
     id: Number(row.id),
     title: String(row.title),
-    message: String(row.message),
+    message: formatNotificationMessage(String(row.message)),
     type: row.type as any,
     media_id: row.media_id ? Number(row.media_id) : null,
+    poster_path: row.poster_path ? String(row.poster_path) : null,
+    media_title: row.media_title ? String(row.media_title) : null,
+    media_type: row.media_type ? (row.media_type as "movie" | "tv") : null,
     is_read: Boolean(row.is_read),
     created_at: String(row.created_at),
   }));
@@ -406,6 +500,14 @@ export async function markNotificationRead(id: number): Promise<void> {
   const client = await ensureSchemaInitialized();
   await client.execute({
     sql: "UPDATE notifications SET is_read = 1 WHERE id = ?",
+    args: [id],
+  });
+}
+
+export async function markNotificationUnread(id: number): Promise<void> {
+  const client = await ensureSchemaInitialized();
+  await client.execute({
+    sql: "UPDATE notifications SET is_read = 0 WHERE id = ?",
     args: [id],
   });
 }

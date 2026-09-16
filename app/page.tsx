@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { SearchBar } from "@/app/components/search-bar";
 import { getMediaLink } from "@/lib/date-utils";
-import { MediaCard } from "@/app/components/ui/media-card";
+import { FeaturedUpNext } from "@/app/components/featured-up-next";
 
 export const revalidate = 0;
 
@@ -175,19 +175,7 @@ export default async function HomeHubPage() {
           </Link>
         </div>
 
-        {upNextCount === 0 ? (
-          <div className="p-8 text-center bg-card/40 border border-border/40 rounded-2xl text-xs text-muted-foreground">
-            No pending items in your Up Next queue right now. Use the search bar above to track new titles or seed the demo library!
-          </div>
-        ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
-            {upNextList
-              .slice(0, 5)
-              .map((item) => (
-                <MediaCard key={item.id} item={item} hoverTextClass="group-hover:text-primary" />
-              ))}
-          </div>
-        )}
+        <FeaturedUpNext initialItems={upNextList} />
       </div>
     </div>
   );

@@ -22,7 +22,12 @@ export interface MediaItem {
   runtime?: string | null;
   imdb_rating?: string | null;
   tomatoes_rating?: string | null;
+  popcorn_rating?: string | null;
+  tmdb_rating?: string | null;
   metacritic_rating?: string | null;
+  anime_rating?: string | null;
+  certification?: string | null;
+  age_rating?: number | string | null;
   created_at?: string;
 }
 
@@ -56,6 +61,7 @@ export interface UserSettings {
   notify_on_release_day: boolean;
   notify_days_before: number;
   default_view: "grid" | "compact";
+  last_checkup_date?: string | null;
 }
 
 // Joined types for easy UI rendering
@@ -90,6 +96,9 @@ export interface NotificationItem {
   message: string;
   type: "new_season" | "episode_air" | "movie_release" | "general";
   media_id: number | null;
+  poster_path?: string | null;
+  media_title?: string | null;
+  media_type?: "movie" | "tv" | null;
   is_read: boolean;
   created_at: string;
 }

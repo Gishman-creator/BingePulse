@@ -29,16 +29,25 @@ export default function HomeHubLoading() {
       </div>
 
       {/* Up Next Spotlight Section Skeleton */}
-      <div className="space-y-6 pt-2">
-        <div className="space-y-2">
-          <div className="h-7 bg-muted/70 rounded-xl w-48 animate-pulse" />
-          <div className="h-4 bg-muted/40 rounded-lg w-72 animate-pulse" />
+      <div className="space-y-4 pt-2">
+        <div className="flex items-center justify-between">
+          <div className="h-6 bg-muted/70 rounded-xl w-48 animate-pulse" />
+          <div className="h-4 bg-muted/40 rounded-lg w-28 animate-pulse" />
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-6">
-          {Array.from({ length: 5 }).map((_, i) => (
-            <MediaCardSkeleton key={i} />
-          ))}
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-5">
+          {Array.from({ length: 8 }).map((_, i) => {
+            // Responsive matching: 5 on 5 cols (lg), 8 on 4 cols (md), 6 on 3/2 cols (sm/mobile)
+            let visibilityClass = "block";
+            if (i === 5) visibilityClass = "block lg:hidden";
+            else if (i >= 6) visibilityClass = "hidden md:block lg:hidden";
+
+            return (
+              <div key={i} className={visibilityClass}>
+                <MediaCardSkeleton />
+              </div>
+            );
+          })}
         </div>
       </div>
     </div>

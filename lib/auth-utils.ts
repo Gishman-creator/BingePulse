@@ -90,10 +90,13 @@ export async function getSessionUser(): Promise<SessionUser | null> {
 }
 
 export async function setSessionUser(email: string, role: "admin" | "user") {
+  const ONE_MONTH_SECONDS = 30 * 24 * 60 * 60; // 30 days
+  const ONE_MONTH_MS = ONE_MONTH_SECONDS * 1000;
+
   const payload = {
     email: email.toLowerCase().trim(),
     role,
-    exp: Date.now() + 7 * 24 * 60 * 60 * 1000, // 7 days
+    exp: Date.now() + ONE_MONTH_MS, // 1 month
   };
   const token = await signToken(payload);
   const cookieStore = await cookies();
@@ -102,7 +105,7 @@ export async function setSessionUser(email: string, role: "admin" | "user") {
     secure: process.env.NODE_ENV === "production",
     sameSite: "lax",
     path: "/",
-    maxAge: 7 * 24 * 60 * 60, // 7 days
+    maxAge: ONE_MONTH_SECONDS, // 1 month
   });
 }
 

@@ -43,7 +43,7 @@ export function MediaCard({
       onDrop={onDrop}
       className={`relative transition-all duration-300 transform ${
         isDragging
-          ? "opacity-40 scale-95 ring-2 ring-primary/60 rounded-2xl shadow-2xl z-20"
+          ? "opacity-40 scale-95 rounded-2xl shadow-2xl z-20"
           : "opacity-100 scale-100"
       }`}
     >

@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
-import { getAllMediaWithState } from "@/lib/db";
+import { getAllMediaWithState, getDb } from "@/lib/db";
 import { MediaDetailView } from "./components/media-detail-view";
 import { fetchTmdbDetails } from "@/lib/tmdb";
 import { MediaType } from "@/lib/types";
@@ -75,7 +75,52 @@ export default async function MediaDetailPage({ params }: PageProps) {
   }
 
   let isTracked = true;
-  if (!item) {
+  if (item) {
+    try {
+      const details = await fetchTmdbDetails(item.tmdb_id, item.media_type);
+      if (details) {
+        item = {
+          ...item,
+          imdb_rating: details.imdb_rating || item.imdb_rating || null,
+          tomatoes_rating: details.tomatoes_rating || null,
+          popcorn_rating: details.popcorn_rating || null,
+          tmdb_rating: details.tmdb_rating || item.tmdb_rating || null,
+          anime_rating: details.anime_rating || null,
+          metacritic_rating: details.metacritic_rating || null,
+          certification: details.certification || item.certification || null,
+          age_rating: details.age_rating || item.age_rating || null,
+        };
+
+        // Persist fresh ratings to the database in background
+        try {
+          const client = getDb();
+          await client.execute({
+            sql: `UPDATE media_items SET
+                    imdb_rating = ?,
+                    tomatoes_rating = ?,
+                    popcorn_rating = ?,
+                    tmdb_rating = ?,
+                    anime_rating = ?,
+                    metacritic_rating = ?
+                  WHERE id = ?`,
+            args: [
+              item.imdb_rating ?? null,
+              item.tomatoes_rating ?? null,
+              item.popcorn_rating ?? null,
+              item.tmdb_rating ?? null,
+              item.anime_rating ?? null,
+              item.metacritic_rating ?? null,
+              item.id,
+            ],
+          });
+        } catch {
+          // Non-blocking background sync failure
+        }
+      }
+    } catch (e) {
+      console.error("Error refreshing details for tracked title:", e);
+    }
+  } else {
     isTracked = false;
     let details: Awaited<ReturnType<typeof fetchTmdbDetails>> = null;
     try {
@@ -102,7 +147,12 @@ export default async function MediaDetailPage({ params }: PageProps) {
       runtime: details.runtime || null,
       imdb_rating: details.imdb_rating || null,
       tomatoes_rating: details.tomatoes_rating || null,
+      popcorn_rating: details.popcorn_rating || null,
+      tmdb_rating: details.tmdb_rating || null,
+      anime_rating: details.anime_rating || null,
       metacritic_rating: details.metacritic_rating || null,
+      certification: details.certification || null,
+      age_rating: details.age_rating || null,
       episodes: (details.episodes || []).map((ep) => ({
         ...ep,
         id: 0,

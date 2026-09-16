@@ -197,9 +197,10 @@ export async function fetchTmdbDetails(tmdbId: number, mediaType: MediaType, byp
   if (apiKey) {
     try {
       const isToken = apiKey.length > 50;
+      const appendParams = "next_episode_to_air,external_ids,release_dates,content_ratings";
       const url = isToken
-        ? `${TMDB_BASE_URL}/${mediaType}/${tmdbId}?append_to_response=next_episode_to_air,external_ids`
-        : `${TMDB_BASE_URL}/${mediaType}/${tmdbId}?api_key=${apiKey}&append_to_response=next_episode_to_air,external_ids`;
+        ? `${TMDB_BASE_URL}/${mediaType}/${tmdbId}?append_to_response=${appendParams}`
+        : `${TMDB_BASE_URL}/${mediaType}/${tmdbId}?api_key=${apiKey}&append_to_response=${appendParams}`;
 
       const headers: Record<string, string> = { accept: "application/json" };
       if (isToken) headers["Authorization"] = `Bearer ${apiKey}`;
@@ -309,8 +310,8 @@ export async function fetchTmdbDetails(tmdbId: number, mediaType: MediaType, byp
     }
   }
 
-  // 2. Fetch MDBList Multi-Platform Ratings (IMDb, Rotten Tomatoes, Metacritic)
-  const mdblistRatings = await fetchMdblistRatings(tmdbId);
+  // 2. Fetch MDBList Multi-Platform Ratings (IMDb, Rotten Tomatoes, Popcorn, TMDb, Metacritic, Anime)
+  const mdblistRatings = await fetchMdblistRatings(tmdbId, mediaType);
 
   if (data) {
     // Parse genres string
@@ -328,6 +329,39 @@ export async function fetchTmdbDetails(tmdbId: number, mediaType: MediaType, byp
       runtimeStr = `${data.episode_run_time[0]}m / ep`;
     }
 
+    // Certification fallback from TMDb release_dates or content_ratings
+    let cert = mdblistRatings?.certification || null;
+    if (!cert && data) {
+      if (mediaType === "movie" && data.release_dates?.results) {
+        const us = data.release_dates.results.find((r: any) => r.iso_3166_1 === "US") || data.release_dates.results[0];
+        cert = us?.release_dates?.find((rd: any) => rd.certification?.trim())?.certification?.trim() || null;
+      } else if (mediaType === "tv" && data.content_ratings?.results) {
+        const us = data.content_ratings.results.find((r: any) => r.iso_3166_1 === "US") || data.content_ratings.results[0];
+        cert = us?.rating?.trim() || null;
+      }
+    }
+
+    let ageRating = mdblistRatings?.age_rating || null;
+    if (!ageRating && cert) {
+      const c = cert.toUpperCase();
+      if (c === "TV-Y" || c === "TV-G" || c === "G") ageRating = 6;
+      else if (c === "TV-Y7") ageRating = 7;
+      else if (c === "PG" || c === "TV-PG") ageRating = 10;
+      else if (c === "PG-13" || c === "12" || c === "12+") ageRating = 12;
+      else if (c === "TV-14" || c === "14") ageRating = 14;
+      else if (c === "R" || c === "TV-MA" || c === "16" || c === "16+") ageRating = 16;
+      else if (c === "NC-17" || c === "18" || c === "18+") ageRating = 18;
+    }
+
+    const isAnime = Boolean(
+      genresList &&
+      (genresList.toLowerCase().includes("anime") || genresList.toLowerCase().includes("animation"))
+    );
+
+    const tmdbScore = data.vote_average && data.vote_average > 0
+      ? data.vote_average.toFixed(1)
+      : (mdblistRatings?.tmdb ? String(mdblistRatings.tmdb) : null);
+
     return {
       tmdb_id: data.id,
       media_type: mediaType,
@@ -339,9 +373,14 @@ export async function fetchTmdbDetails(tmdbId: number, mediaType: MediaType, byp
       next_release_date: data.next_episode_to_air?.air_date || data.release_date || null,
       genres: genresList,
       runtime: runtimeStr,
-      imdb_rating: mdblistRatings?.imdb ? String(mdblistRatings.imdb) : data.vote_average ? `${data.vote_average.toFixed(1)}/10` : null,
+      imdb_rating: mdblistRatings?.imdb ? String(mdblistRatings.imdb) : null,
       tomatoes_rating: mdblistRatings?.tomatoes ? String(mdblistRatings.tomatoes) : null,
+      popcorn_rating: mdblistRatings?.popcorn ? String(mdblistRatings.popcorn) : null,
+      tmdb_rating: tmdbScore,
       metacritic_rating: mdblistRatings?.metacritic ? String(mdblistRatings.metacritic) : null,
+      anime_rating: isAnime && mdblistRatings?.myanimelist ? String(mdblistRatings.myanimelist) : null,
+      certification: cert,
+      age_rating: ageRating,
       episodes,
     };
   }
@@ -366,6 +405,11 @@ export async function fetchTmdbDetails(tmdbId: number, mediaType: MediaType, byp
       });
     }
 
+    const mockIsAnime = Boolean(
+      mockItem.genres &&
+      (mockItem.genres.toLowerCase().includes("anime") || mockItem.genres.toLowerCase().includes("animation"))
+    );
+
     return {
       tmdb_id: mockItem.tmdb_id,
       media_type: mockItem.media_type,
@@ -377,9 +421,14 @@ export async function fetchTmdbDetails(tmdbId: number, mediaType: MediaType, byp
       next_release_date: mockItem.next_release_date,
       genres: mockItem.genres,
       runtime: mockItem.runtime,
-      imdb_rating: mdblistRatings?.imdb ? String(mdblistRatings.imdb) : mockItem.imdb_rating || "8.7",
-      tomatoes_rating: mdblistRatings?.tomatoes ? String(mdblistRatings.tomatoes) : mockItem.tomatoes_rating || "95%",
-      metacritic_rating: mdblistRatings?.metacritic ? String(mdblistRatings.metacritic) : mockItem.metacritic_rating || "88",
+      imdb_rating: mdblistRatings?.imdb ? String(mdblistRatings.imdb) : mockItem.imdb_rating || null,
+      tomatoes_rating: mdblistRatings?.tomatoes ? String(mdblistRatings.tomatoes) : null,
+      popcorn_rating: mdblistRatings?.popcorn ? String(mdblistRatings.popcorn) : null,
+      tmdb_rating: mdblistRatings?.tmdb ? String(mdblistRatings.tmdb) : null,
+      metacritic_rating: mdblistRatings?.metacritic ? String(mdblistRatings.metacritic) : null,
+      anime_rating: mockIsAnime && mdblistRatings?.myanimelist ? String(mdblistRatings.myanimelist) : null,
+      certification: mdblistRatings?.certification || "PG-13",
+      age_rating: mdblistRatings?.age_rating || 13,
       episodes,
     };
   }

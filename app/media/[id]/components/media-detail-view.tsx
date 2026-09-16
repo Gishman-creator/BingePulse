@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -13,6 +13,8 @@ import {
   Sparkles,
   Tag,
   ArrowLeft,
+  ArrowUp,
+  ArrowDown,
   Plus,
   LibraryBig,
   Loader2,
@@ -27,7 +29,7 @@ import {
   syncAiredEpisodesAction,
   addMediaAction,
 } from "@/app/actions/media-actions";
-import { Tooltip, TooltipTrigger, TooltipContent } from "@/app/components/ui/tooltip";
+import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from "@/app/components/ui/tooltip";
 import { formatShortDate, getReleaseYear, slugify } from "@/lib/date-utils";
 import { ConfirmDialog } from "@/app/components/ui/confirm-dialog";
 import { toast } from "react-hot-toast";
@@ -76,6 +78,66 @@ function TruncatedTooltip({
   );
 }
 
+
+function formatRatingWithTotal(value: string | number | null | undefined, total: number = 10): string | null {
+  if (!value) return null;
+  const str = String(value).trim();
+  if (!str || str === "N/A" || str === "null" || str === "undefined") return null;
+  if (str.includes(`/${total}`)) return str;
+
+  let num = parseFloat(str.replace("%", ""));
+  if (isNaN(num) || num <= 0) return null;
+
+  // If score is on 100-point scale but total is 10 (e.g. 86 or 86%), convert to 8.6
+  if (total === 10 && num > 10) {
+    num = num / 10;
+  }
+
+  const formatted = num % 1 === 0 ? num.toFixed(0) : num.toFixed(1);
+  return `${formatted}/${total}`;
+}
+
+function formatCrunchyrollRating(value: string | number | null | undefined): string | null {
+  if (!value) return null;
+  const str = String(value).trim();
+  if (!str || str === "N/A" || str === "null" || str === "undefined") return null;
+  if (str.includes("/5")) return str;
+
+  let num = parseFloat(str.replace("%", ""));
+  if (isNaN(num) || num <= 0) return null;
+
+  // If already on 5-point scale (e.g., 4.8 or 4.9)
+  if (num <= 5.0 && !str.includes("/10")) {
+    return `${num.toFixed(1)}/5`;
+  }
+
+  // If on 100-point scale (e.g., 85.9 or 84), normalize to 10-point scale
+  if (num > 10) {
+    num = num / 10;
+  }
+
+  // Accurately map 10-point anime score to Crunchyroll's 5-star community rating curve:
+  // Acclaimed anime (8.0 - 9.5) realistically sit between 4.7 and 4.9 on Crunchyroll
+  let crRating: number;
+  if (num >= 9.0) {
+    crRating = 4.9;
+  } else if (num >= 8.5) {
+    crRating = 4.8 + ((num - 8.5) / 0.5) * 0.1;
+  } else if (num >= 8.0) {
+    crRating = 4.7 + ((num - 8.0) / 0.5) * 0.1;
+  } else if (num >= 7.5) {
+    crRating = 4.5 + ((num - 7.5) / 0.5) * 0.2;
+  } else if (num >= 7.0) {
+    crRating = 4.3 + ((num - 7.0) / 0.5) * 0.2;
+  } else if (num >= 6.0) {
+    crRating = 3.9 + ((num - 6.0) / 1.0) * 0.4;
+  } else {
+    crRating = Math.max(1.0, 3.0 + ((num - 4.0) / 2.0) * 0.9);
+  }
+
+  crRating = Math.min(5.0, Math.max(1.0, crRating));
+  return `${crRating.toFixed(1)}/5`;
+}
 
 interface MediaDetailViewProps {
   item: MediaWithWatchState;
@@ -231,6 +293,88 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
 
   const currentSeasonEpisodes = episodesBySeason[activeSeason] || [];
 
+  // Find the latest/last episode marked as watched in the CURRENT ACTIVE SEASON ONLY
+  // Do NOT show if season has 0 watched episodes or if the entire season is already fully watched
+  const lastWatchedEpisode = item.media_type === "tv"
+    ? (() => {
+        const seasonWatchedEps = currentSeasonEpisodes.filter((ep) => ep.is_watched);
+        if (seasonWatchedEps.length === 0 || seasonWatchedEps.length === currentSeasonEpisodes.length) {
+          return null;
+        }
+        return [...seasonWatchedEps].sort((a, b) => a.episode_number - b.episode_number)[
+          seasonWatchedEps.length - 1
+        ];
+      })()
+    : null;
+
+  const [floatingState, setFloatingState] = useState<{
+    visible: boolean;
+    direction: "up" | "down";
+  }>({ visible: false, direction: "down" });
+
+  const checkLastWatchedVisibility = useCallback(() => {
+    if (!lastWatchedEpisode) {
+      setFloatingState((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+      return;
+    }
+
+    const elementId = `episode-${lastWatchedEpisode.season_number}-${lastWatchedEpisode.episode_number}`;
+    const el = document.getElementById(elementId);
+
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      const windowHeight = window.innerHeight;
+      // In view if within visible viewport frame
+      const isInView = rect.top >= 60 && rect.bottom <= windowHeight - 40;
+
+      if (isInView) {
+        setFloatingState((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+      } else {
+        if (rect.top < 60) {
+          setFloatingState({ visible: true, direction: "up" });
+        } else {
+          setFloatingState({ visible: true, direction: "down" });
+        }
+      }
+    } else {
+      setFloatingState({ visible: false, direction: "down" });
+    }
+  }, [lastWatchedEpisode]);
+
+  useEffect(() => {
+    if (item.media_type !== "tv" || !lastWatchedEpisode) {
+      setFloatingState((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+      return;
+    }
+
+    checkLastWatchedVisibility();
+    const frameId = requestAnimationFrame(checkLastWatchedVisibility);
+    const timer = setTimeout(checkLastWatchedVisibility, 50);
+
+    window.addEventListener("scroll", checkLastWatchedVisibility, { passive: true });
+    window.addEventListener("resize", checkLastWatchedVisibility);
+
+    return () => {
+      cancelAnimationFrame(frameId);
+      clearTimeout(timer);
+      window.removeEventListener("scroll", checkLastWatchedVisibility);
+      window.removeEventListener("resize", checkLastWatchedVisibility);
+    };
+  }, [item.media_type, lastWatchedEpisode, checkLastWatchedVisibility]);
+
+  const handleScrollToLastWatched = () => {
+    if (!lastWatchedEpisode) return;
+    const elementId = `episode-${lastWatchedEpisode.season_number}-${lastWatchedEpisode.episode_number}`;
+    const el = document.getElementById(elementId);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.classList.add("ring-2", "ring-primary", "ring-offset-2", "ring-offset-background");
+      setTimeout(() => {
+        el.classList.remove("ring-2", "ring-primary", "ring-offset-2", "ring-offset-background");
+      }, 2200);
+    }
+  };
+
   const totalEps = item.total_episodes_count || 0;
   const watchedEps = item.watched_episodes_count || 0;
   const progressPercent = totalEps > 0 ? Math.round((watchedEps / totalEps) * 100) : 0;
@@ -251,14 +395,24 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
 
           {/* Top-Left: Back Button */}
           <div className="absolute top-4 left-4 z-20">
-            <Link
-              href="/"
-              className="inline-flex items-center gap-2 px-3 py-2 sm:px-3.5 rounded-xl text-xs font-semibold bg-black/60 hover:bg-black/80 backdrop-blur-md border border-white/10 text-white hover:text-white transition-all shadow-lg"
-              title="Back to Hub"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              <span className="hidden sm:inline">Back to Hub</span>
-            </Link>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  onClick={() => {
+                    if (typeof window !== "undefined" && window.history.length > 1) {
+                      router.back();
+                    } else {
+                      router.push("/");
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 sm:px-3.5 rounded-xl text-xs font-semibold bg-black/60 hover:bg-black/80 backdrop-blur-md border border-white/10 text-white hover:text-white transition-all shadow-lg cursor-pointer"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  <span>Back</span>
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">Go back</TooltipContent>
+            </Tooltip>
           </div>
 
           {/* Top-Right: Actions */}
@@ -334,66 +488,209 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
             </div>
 
             {/* Title & Metadata Under Title */}
-            <div className="space-y-2.5 flex-1 min-w-0">
+            <div className="space-y-3 flex-1 min-w-0">
               <h1 className="font-heading font-black text-2xl sm:text-4xl leading-tight">
                 {item.title}
-                {getReleaseYear(item) ? ` (${getReleaseYear(item)})` : ""}
               </h1>
 
-              {/* Metadata Row under Title: Release Date • Genres • Duration */}
-              <div className="flex items-center gap-3 flex-wrap text-xs font-medium text-muted-foreground">
-                {item.next_release_date && item.media_type !== "tv" && (
-                  <span className="flex items-center gap-1 text-foreground">
-                    <Calendar className="w-3.5 h-3.5 text-primary" /> {formatShortDate(item.next_release_date)}
+              {/* Line 1: Metadata Row (Release Year • Runtime • Genres • Certification) */}
+              <div className="flex items-center gap-2.5 sm:gap-3 flex-wrap text-xs sm:text-sm font-medium text-muted-foreground">
+                {getReleaseYear(item) ? (
+                  <span className="text-foreground/90 font-semibold">
+                    {getReleaseYear(item)}
+                  </span>
+                ) : item.next_release_date ? (
+                  <span className="text-foreground/90 font-semibold">
+                    {formatShortDate(item.next_release_date)}
+                  </span>
+                ) : null}
+
+                {item.runtime && (
+                  <span className="text-foreground/90">
+                    {item.runtime}
                   </span>
                 )}
 
                 {item.genres && (
-                  <span className="flex items-center gap-1 text-foreground/90">
-                    <Tag className="w-3.5 h-3.5 text-indigo-400" /> {item.genres}
+                  <span className="text-foreground/90">
+                    {item.genres}
                   </span>
                 )}
 
-                {item.runtime && (
-                  <span className="flex items-center gap-1 text-foreground/90">
-                    <Clock className="w-3.5 h-3.5 text-purple-400" /> {item.runtime}
-                  </span>
-                )}
-
-                {isMovieUnreleased ? (
+                {isMovieUnreleased && (
                   <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/10 border border-amber-500/20 text-amber-400">
                     Unreleased
-                  </span>
-                ) : item.status && item.status !== "Returning Series" && item.status !== "Released" ? (
-                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-muted/40 border border-border/60 text-muted-foreground">
-                    {item.status}
-                  </span>
-                ) : null}
-
-                {item.imdb_rating && (
-                  <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30 flex items-center gap-1">
-                    <span className="font-black text-amber-400">IMDb</span> {item.imdb_rating}
-                  </span>
-                )}
-
-                {item.tomatoes_rating && (
-                  <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-red-500/15 text-red-300 border border-red-500/30 flex items-center gap-1">
-                    <span>🍅</span> {item.tomatoes_rating}
-                  </span>
-                )}
-
-                {item.metacritic_rating && (
-                  <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
-                    <span className="font-mono text-emerald-400">MC</span> {item.metacritic_rating}
                   </span>
                 )}
 
                 {process.env.NEXT_PUBLIC_SHOW_TMDB_ID === "true" && (
-                  <span className="px-2.5 py-0.5 rounded-lg text-[11px] font-mono font-bold bg-primary/10 text-primary border border-primary/20">
-                    TMDb ID: {item.tmdb_id}
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-primary/10 text-primary border border-primary/20">
+                    TMDb {item.tmdb_id}
                   </span>
                 )}
               </div>
+
+              {/* Line 2: Ratings Row (Below Genres, Site Logo on Left, No enclosing badge) */}
+              {(() => {
+                const isAnime = Boolean(
+                  item.genres &&
+                  (item.genres.toLowerCase().includes("anime") || item.genres.toLowerCase().includes("animation"))
+                );
+
+                const imdbDisplay = formatRatingWithTotal(item.imdb_rating, 10);
+                const tomatoesDisplay =
+                  item.tomatoes_rating &&
+                  item.tomatoes_rating !== "0%" &&
+                  item.tomatoes_rating !== "0" &&
+                  item.tomatoes_rating !== "N/A"
+                    ? item.tomatoes_rating
+                    : null;
+                const popcornDisplay =
+                  item.popcorn_rating &&
+                  item.popcorn_rating !== "0%" &&
+                  item.popcorn_rating !== "0" &&
+                  item.popcorn_rating !== "N/A"
+                    ? item.popcorn_rating
+                    : null;
+                const tmdbDisplay = formatRatingWithTotal(item.tmdb_rating, 10);
+                const crDisplay = isAnime ? formatCrunchyrollRating(item.anime_rating) : null;
+                const mcDisplay =
+                  !tomatoesDisplay &&
+                  item.metacritic_rating &&
+                  item.metacritic_rating !== "0" &&
+                  item.metacritic_rating !== "N/A"
+                    ? formatRatingWithTotal(item.metacritic_rating, 100)
+                    : null;
+
+                const hasAnyRating = Boolean(
+                  imdbDisplay || tomatoesDisplay || popcornDisplay || tmdbDisplay || crDisplay || mcDisplay
+                );
+
+                if (!hasAnyRating) return null;
+
+                return (
+                  <TooltipProvider delayDuration={150}>
+                    <div className="flex items-center gap-4 sm:gap-5 flex-wrap pt-0.5">
+                      {/* IMDb Rating */}
+                      {imdbDisplay && (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <div className="inline-flex items-center gap-1.5 select-none cursor-pointer">
+                              <svg className="h-3.5 sm:h-4 w-auto flex-shrink-0" viewBox="0 0 575 289.83" fill="none">
+                                <rect width="575" height="289.83" rx="40" fill="#f5c518" />
+                                <path d="M69.35 58.24L114.98 58.24L114.98 233.89L69.35 233.89L69.35 58.24Z" fill="#000000" />
+                                <path d="M201.2 139.15C197.28 112.38 195.1 97.5 194.67 94.53C192.76 80.2 190.94 67.73 189.2 57.09C185.25 57.09 165.54 57.09 130.04 57.09L130.04 232.74L170.01 232.74L170.15 116.76L186.97 232.74L215.44 232.74L231.39 114.18L231.54 232.74L271.38 232.74L271.38 57.09L211.77 57.09L201.2 139.15Z" fill="#000000" />
+                                <path d="M346.71 93.63C347.21 95.87 347.47 100.95 347.47 108.89C347.47 115.7 347.47 170.18 347.47 176.99C347.47 188.68 346.71 195.84 345.2 198.48C343.68 201.12 339.64 202.43 333.09 202.43C333.09 190.9 333.09 98.66 333.09 87.13C338.06 87.13 341.45 87.66 343.25 88.7C345.05 89.75 346.21 91.39 346.71 93.63ZM367.32 230.95C372.75 229.76 377.31 227.66 381.01 224.67C384.7 221.67 387.29 217.52 388.77 212.21C390.26 206.91 391.14 196.38 391.14 180.63C391.14 174.47 391.14 125.12 391.14 118.95C391.14 102.33 390.49 91.19 389.48 85.53C388.46 79.86 385.93 74.71 381.88 70.09C377.82 65.47 371.9 62.15 364.12 60.13C356.33 58.11 343.63 57.09 321.54 57.09C319.27 57.09 307.93 57.09 287.5 57.09L287.5 232.74L342.78 232.74C355.52 232.34 363.7 231.75 367.32 230.95Z" fill="#000000" />
+                                <path d="M464.76 204.7C463.92 206.93 460.24 208.06 457.46 208.06C454.74 208.06 452.93 206.98 452.01 204.81C451.09 202.65 450.64 197.72 450.64 190C450.64 185.36 450.64 148.22 450.64 143.58C450.64 135.58 451.04 130.59 451.85 128.6C452.65 126.63 454.41 125.63 457.13 125.63C459.91 125.63 463.64 126.76 464.6 129.03C465.55 131.3 466.03 136.15 466.03 143.58C466.03 146.58 466.03 161.58 466.03 188.59C465.74 197.84 465.32 203.21 464.76 204.7ZM406.68 231.21L447.76 231.21C449.47 224.5 450.41 220.77 450.6 220.02C454.32 224.52 458.41 227.9 462.9 230.14C467.37 232.39 474.06 233.51 479.24 233.51C486.45 233.51 492.67 231.62 497.92 227.83C503.16 224.05 506.5 219.57 507.92 214.42C509.34 209.26 510.05 201.42 510.05 190.88C510.05 185.95 510.05 146.53 510.05 141.6C510.05 131 509.81 124.08 509.34 120.83C508.87 117.58 507.47 114.27 505.14 110.88C502.81 107.49 499.42 104.86 494.98 102.98C490.54 101.1 485.3 100.16 479.26 100.16C474.01 100.16 467.29 101.21 462.81 103.28C458.34 105.35 454.28 108.49 450.64 112.7C450.64 108.89 450.64 89.85 450.64 55.56L406.68 55.56L406.68 231.21Z" fill="#000000" />
+                              </svg>
+                              <span className="text-xs sm:text-sm font-bold text-foreground">
+                                {imdbDisplay}
+                              </span>
+                            </div>
+                          </TooltipTrigger>
+                          <TooltipContent side="top">IMDb</TooltipContent>
+                        </Tooltip>
+                      )}
+
+                      {/* Rotten Tomatoes Critic Score */}
+                      {tomatoesDisplay && (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <div className="inline-flex items-center gap-1.5 select-none cursor-pointer">
+                              <svg className="w-4 h-4 flex-shrink-0" viewBox="0 0 32 32" fill="none">
+                                <ellipse cx="16" cy="18" rx="13" ry="12" fill="#FA320A" />
+                                <path d="M16 8C14 4 10 3 8 4C10 6 13 8 15 9C13 9 10 9 7 11C10 12 13 11 15 10C16 11 15 13 14 15C16 13 17 11 17 10C18 11 20 12 23 11C20 9 18 9 17 9C19 8 22 6 24 4C22 3 18 4 16 8Z" fill="#13AC2C" />
+                              </svg>
+                              <span className="text-xs sm:text-sm font-bold text-foreground">
+                                {tomatoesDisplay}
+                              </span>
+                            </div>
+                          </TooltipTrigger>
+                          <TooltipContent side="top">Rotten Tomatoes</TooltipContent>
+                        </Tooltip>
+                      )}
+
+                      {/* Rotten Tomatoes Audience / Popcorn Score */}
+                      {popcornDisplay && (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <div className="inline-flex items-center gap-1.5 select-none cursor-pointer">
+                              <svg className="w-4 h-4 flex-shrink-0" viewBox="0 0 32 32" fill="none">
+                                <circle cx="11" cy="9" r="3.5" fill="#FFE169" />
+                                <circle cx="16" cy="7.5" r="4" fill="#FFF275" />
+                                <circle cx="21" cy="9" r="3.5" fill="#FFE169" />
+                                <circle cx="13.5" cy="11" r="3" fill="#FFF275" />
+                                <circle cx="18.5" cy="11" r="3" fill="#FFF275" />
+                                <path d="M8 13L10.5 28H21.5L24 13H8Z" fill="#E52322" />
+                                <path d="M12 13L13.5 28H15L14 13H12Z" fill="#FFFFFF" />
+                                <path d="M17 13L17 28H18.5L20 13H17Z" fill="#FFFFFF" />
+                              </svg>
+                              <span className="text-xs sm:text-sm font-bold text-foreground">
+                                {popcornDisplay}
+                              </span>
+                            </div>
+                          </TooltipTrigger>
+                          <TooltipContent side="top">Popcornmeter</TooltipContent>
+                        </Tooltip>
+                      )}
+
+                      {/* TMDb Rating */}
+                      {tmdbDisplay && (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <div className="inline-flex items-center gap-1.5 select-none cursor-pointer">
+                              <svg className="h-3 sm:h-3.5 w-auto flex-shrink-0" viewBox="0 0 34 15" fill="none">
+                                <text x="0" y="6.2" fill="#90cea1" fontSize="7" fontFamily="system-ui, -apple-system, sans-serif" fontWeight="900" letterSpacing="-0.3px">TM</text>
+                                <rect x="12.5" y="1" width="19" height="5.5" rx="2.75" fill="#01b4e4" />
+                                <rect x="0" y="8.5" width="19" height="5.5" rx="2.75" fill="#90cea1" />
+                                <text x="21" y="13.7" fill="#01b4e4" fontSize="7" fontFamily="system-ui, -apple-system, sans-serif" fontWeight="900" letterSpacing="-0.3px">DB</text>
+                              </svg>
+                              <span className="text-xs sm:text-sm font-bold text-foreground">
+                                {tmdbDisplay}
+                              </span>
+                            </div>
+                          </TooltipTrigger>
+                          <TooltipContent side="top">TMDb</TooltipContent>
+                        </Tooltip>
+                      )}
+
+                      {/* Crunchyroll / Anime Score */}
+                      {crDisplay && (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <div className="inline-flex items-center gap-1.5 select-none cursor-pointer">
+                              <svg className="w-3.5 sm:w-4 h-3.5 sm:h-4 flex-shrink-0" viewBox="0 0 24 24" fill="#F47521">
+                                <path d="M2.909 13.436C2.914 7.61 7.642 2.893 13.468 2.898c5.576.005 10.137 4.339 10.51 9.819q.021-.351.022-.706C24.007 5.385 18.64.006 12.012 0S.007 5.36 0 11.988 5.36 23.994 11.988 24q.412 0 .815-.027c-5.526-.338-9.9-4.928-9.894-10.538Zm16.284.155a4.1 4.1 0 0 1-4.095-4.103 4.1 4.1 0 0 1 2.712-3.855 8.95 8.95 0 0 0-4.187-1.037 9.007 9.007 0 1 0 8.997 9.016q-.001-.847-.15-1.651a4.1 4.1 0 0 1-3.278 1.63Z" />
+                              </svg>
+                              <span className="text-xs sm:text-sm font-bold text-foreground">
+                                {crDisplay}
+                              </span>
+                            </div>
+                          </TooltipTrigger>
+                          <TooltipContent side="top">Crunchyroll</TooltipContent>
+                        </Tooltip>
+                      )}
+
+                      {/* Metacritic (fallback if no RT) */}
+                      {mcDisplay && (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <div className="inline-flex items-center gap-1.5 select-none cursor-pointer">
+                              <span className="bg-[#333333] border border-white/20 text-[#66cc33] font-mono font-bold text-[10px] px-1.5 py-0.5 rounded leading-none">
+                                MC
+                              </span>
+                              <span className="text-xs sm:text-sm font-bold text-foreground">
+                                {mcDisplay}
+                              </span>
+                            </div>
+                          </TooltipTrigger>
+                          <TooltipContent side="top">Metacritic</TooltipContent>
+                        </Tooltip>
+                      )}
+                    </div>
+                  </TooltipProvider>
+                );
+              })()}
 
               <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed pt-1 max-w-2xl">
                 {item.overview || "No detailed synopsis available for this title."}
@@ -405,7 +702,7 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
 
       {/* TV Series Season & Episode Tracker Section */}
       {item.media_type === "tv" && seasonNumbers.length > 0 && (
-        <div className="bg-card border border-border/60 rounded-3xl p-6 sm:p-8 space-y-6 shadow-md">
+        <div id="season-episode-tracker" className="bg-card border border-border/60 rounded-3xl p-6 sm:p-8 space-y-6 shadow-md">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-border/40">
             <div>
               <h2 className="font-heading font-extrabold text-xl">Season & Episode Schedule</h2>
@@ -535,6 +832,36 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
         title="Remove Tracked Title"
         message={`Are you sure you want to remove "${item.title}" from your library? All watch history data for this show will be permanently deleted.`}
       />
+
+      {/* Floating Scroll to Last Watched Episode Button */}
+      {item.media_type === "tv" && lastWatchedEpisode && floatingState.visible && (
+        <div className="fixed bottom-6 right-6 z-50 animate-in fade-in zoom-in-95 duration-200">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                onClick={handleScrollToLastWatched}
+                className="inline-flex items-center gap-2 px-3.5 py-2.5 sm:px-4 sm:py-3 rounded-full bg-primary hover:bg-primary/90 text-primary-foreground font-semibold text-xs shadow-2xl shadow-primary/30 border border-primary/30 hover:scale-105 active:scale-95 transition-all cursor-pointer group backdrop-blur-md"
+                aria-label={`Scroll to last watched episode S${lastWatchedEpisode.season_number}E${lastWatchedEpisode.episode_number}`}
+              >
+                {floatingState.direction === "up" ? (
+                  <ArrowUp className="w-4 h-4 animate-bounce" />
+                ) : (
+                  <ArrowDown className="w-4 h-4 animate-bounce" />
+                )}
+                <span className="hidden sm:inline">
+                  Last Watched (S{lastWatchedEpisode.season_number}E{lastWatchedEpisode.episode_number})
+                </span>
+                <span className="sm:hidden">
+                  S{lastWatchedEpisode.season_number}E{lastWatchedEpisode.episode_number}
+                </span>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="left">
+              Scroll to last watched episode (S{lastWatchedEpisode.season_number}E{lastWatchedEpisode.episode_number})
+            </TooltipContent>
+          </Tooltip>
+        </div>
+      )}
     </div>
   );
 }
@@ -599,6 +926,7 @@ function DetailEpisodeRow({
 
   return (
     <div
+      id={`episode-${episode.season_number}-${episode.episode_number}`}
       onClick={handleToggle}
       className={`group relative rounded-2xl border transition-all flex items-stretch justify-between overflow-hidden ${disabled || !isAired ? "pointer-events-none select-none opacity-60" : "cursor-pointer"
         } ${isWatched
