@@ -12,9 +12,9 @@ import {
   LayoutDashboard,
   LogIn,
   Loader2,
-  ShieldCheck,
 } from "lucide-react";
-import { getCurrentUserAction, logoutAction } from "@/app/actions/auth-actions";
+import { clearNotificationsCache } from "@/lib/notifications-store";
+import { logoutAction } from "@/app/actions/auth-actions";
 import { LoginModal } from "./login-modal";
 import { toast } from "react-hot-toast";
 
@@ -23,29 +23,19 @@ interface SessionUser {
   role: "admin" | "user";
 }
 
-export function ProfileDropdown() {
+export function ProfileDropdown({ initialUser = null }: { initialUser?: SessionUser | null }) {
   const router = useRouter();
   const { theme, setTheme } = useTheme();
   const [isOpen, setIsOpen] = useState(false);
   const [isLoginOpen, setIsLoginOpen] = useState(false);
-  const [user, setUser] = useState<SessionUser | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [user, setUser] = useState<SessionUser | null>(initialUser);
+  const [loading, setLoading] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  // Fetch session user on mount
+  // The layout supplies the session on every render, so there is no loading state or extra request
   useEffect(() => {
-    async function loadUser() {
-      try {
-        const u = await getCurrentUserAction();
-        setUser(u as any);
-      } catch (err) {
-        console.error("Failed to load session user:", err);
-      } finally {
-        setLoading(false);
-      }
-    }
-    loadUser();
-  }, []);
+    setUser(initialUser);
+  }, [initialUser?.email, initialUser?.role]);
 
   // Handle clicking outside
   useEffect(() => {
@@ -62,6 +52,7 @@ export function ProfileDropdown() {
     setLoading(true);
     setIsOpen(false);
     await logoutAction();
+    clearNotificationsCache();
     setUser(null);
     setLoading(false);
     toast.success("Successfully logged out!");
@@ -93,68 +84,71 @@ export function ProfileDropdown() {
         )}
       </button>
 
-      {/* Dropdown Menu Container (Solid Solid bg-card, p-0 for edge-to-edge options) */}
+      {/* Dropdown menu: same structure as the notifications dropdown (header, divided rows, footer) */}
       {isOpen && (
-        <div className="absolute right-0 mt-2.5 w-56 rounded-2xl bg-card border border-border/60 shadow-xl overflow-hidden z-50 p-0 animate-in fade-in slide-in-from-top-2 duration-150 flex flex-col">
-          {/* User Info Header */}
-          {user ? (
-            <div className="px-4 py-3 flex flex-col gap-0.5 text-left bg-muted/10">
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs font-bold text-foreground truncate max-w-[170px]">
-                  {user.email}
-                </span>
-                {user.role === "admin" && (
-                  <ShieldCheck className="w-3.5 h-3.5 text-primary flex-shrink-0" />
-                )}
+        <div className="absolute right-0 top-full mt-2.5 w-72 rounded-2xl bg-card border border-border/70 shadow-xl overflow-hidden z-50 animate-in fade-in slide-in-from-top-3 duration-200 flex flex-col">
+          {/* Header */}
+          <div className="px-4 py-3.5 border-b border-border/50 flex items-center gap-3">
+            {user ? (
+              <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-primary to-violet-500 flex items-center justify-center text-white text-sm font-bold uppercase shadow-sm flex-shrink-0">
+                {user.email.charAt(0)}
               </div>
-              <span className="text-[10px] text-muted-foreground font-medium capitalize">
-                {user.role} Account
-              </span>
+            ) : (
+              <div className="w-10 h-10 rounded-full bg-muted/50 border border-border/60 flex items-center justify-center text-muted-foreground flex-shrink-0">
+                <UserIcon className="w-5 h-5" />
+              </div>
+            )}
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-bold text-foreground truncate">
+                {user ? user.email : "Guest visitor"}
+              </p>
+              <p className="text-xs text-muted-foreground truncate mt-0.5">
+                {user ? (user.role === "admin" ? "Admin account" : "Signed in") : "Sign in to customize your lists"}
+              </p>
             </div>
-          ) : (
-            <div className="px-4 py-3 flex flex-col gap-0.5 text-left bg-muted/10">
-              <span className="text-xs font-bold text-foreground">Guest Visitor</span>
-              <span className="text-[9px] text-muted-foreground leading-normal">
-                Sign in to customize lists
-              </span>
-            </div>
-          )}
+          </div>
 
-          <div className="h-px bg-border/40" />
-
-          {/* Theme Switcher Toggle */}
-          <button
-            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-            className="flex items-center justify-between w-full px-4 py-2.5 text-xs font-semibold text-muted-foreground hover:text-foreground hover:bg-card-hover/80 transition-colors cursor-pointer border-0 bg-transparent text-left"
-          >
-            <span className="flex items-center gap-2.5">
-              {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-              {theme === "dark" ? "Light Mode" : "Dark Mode"}
-            </span>
-          </button>
-
-          {/* Admin Dashboard Option */}
-          {user?.role === "admin" && (
-            <Link
-              href="/admin"
-              onClick={() => setIsOpen(false)}
-              className="flex items-center gap-2.5 w-full px-4 py-2.5 text-xs font-semibold text-muted-foreground hover:text-foreground hover:bg-card-hover/80 transition-colors text-left"
+          {/* Rows */}
+          <div className="divide-y divide-border/40">
+            <button
+              onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+              className="flex items-center gap-3 w-full px-4 py-3 text-left hover:bg-background/70 transition-colors cursor-pointer"
             >
-              <LayoutDashboard className="w-4 h-4 text-primary" />
-              <span>Admin Dashboard</span>
-            </Link>
-          )}
+              <span className="w-8 flex items-center justify-center text-muted-foreground flex-shrink-0">
+                {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[13px] font-semibold text-foreground">Appearance</span>
+                <span className="block text-xs text-muted-foreground">
+                  Switch to {theme === "dark" ? "light" : "dark"} mode
+                </span>
+              </span>
+            </button>
 
-          {/* Divider */}
-          <div className="h-px bg-border/40" />
+            {user?.role === "admin" && (
+              <Link
+                href="/admin"
+                onClick={() => setIsOpen(false)}
+                className="flex items-center gap-3 w-full px-4 py-3 text-left hover:bg-background/70 transition-colors"
+              >
+                <span className="w-8 flex items-center justify-center text-muted-foreground flex-shrink-0">
+                  <LayoutDashboard className="w-4 h-4" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[13px] font-semibold text-foreground">Admin Dashboard</span>
+                  <span className="block text-xs text-muted-foreground">Manage users and the library</span>
+                </span>
+              </Link>
+            )}
+          </div>
 
-          {/* Login or Logout Option */}
+          {/* Footer */}
           {user ? (
             <button
               onClick={handleLogout}
-              className="flex items-center gap-2.5 w-full px-4 py-2.5 text-xs font-bold text-rose-500 hover:text-rose-600 hover:bg-rose-500/10 transition-colors cursor-pointer border-0 bg-transparent text-left"
+              className="flex items-center justify-center gap-2 px-4 py-2.5 border-t border-border/50 text-xs font-semibold text-muted-foreground hover:text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer"
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut className="w-3.5 h-3.5" />
               <span>Sign Out</span>
             </button>
           ) : (
@@ -163,9 +157,9 @@ export function ProfileDropdown() {
                 setIsOpen(false);
                 setIsLoginOpen(true);
               }}
-              className="flex items-center gap-2.5 w-full px-4 py-2.5 text-xs font-bold text-primary hover:text-primary-foreground hover:bg-primary transition-colors cursor-pointer border-0 bg-transparent text-left"
+              className="flex items-center justify-center gap-2 px-4 py-2.5 border-t border-border/50 text-xs font-semibold text-muted-foreground hover:text-primary-foreground hover:bg-primary transition-colors cursor-pointer"
             >
-              <LogIn className="w-4 h-4" />
+              <LogIn className="w-3.5 h-3.5" />
               <span>Sign In</span>
             </button>
           )}

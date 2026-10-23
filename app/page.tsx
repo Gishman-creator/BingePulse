@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { SearchBar } from "@/app/components/search-bar";
 import { getMediaLink } from "@/lib/date-utils";
+import { getUpNextGroups } from "@/lib/up-next";
 import { FeaturedUpNext } from "@/app/components/featured-up-next";
 
 export const revalidate = 0;
@@ -18,19 +19,9 @@ export default async function HomeHubPage() {
   const allMedia = await getAllMediaWithState();
   const today = new Date().toISOString().split("T")[0];
 
-  // Up Next Queue items
-  const upNextMovies = allMedia.filter(
-    (m) =>
-      m.media_type === "movie" &&
-      !m.watch_state?.is_movie_watched &&
-      m.status === "Released" &&
-      Boolean(m.next_release_date) &&
-      m.next_release_date! <= today
-  );
-  const upNextSeries = allMedia.filter(
-    (m) => m.media_type === "tv" && Boolean(m.next_unwatched_episode)
-  );
-  const upNextList = [...upNextSeries, ...upNextMovies];
+  // Up Next Queue items: currently-watching shows first (latest watched first), then everything else
+  const { watching, remaining } = getUpNextGroups(allMedia, today);
+  const upNextList = [...watching, ...remaining];
   const upNextCount = upNextList.length;
 
   // Tracked Series

@@ -1,5 +1,6 @@
 import "server-only";
 
+import { cache } from "react";
 import { createClient, Client } from "@libsql/client";
 import path from "path";
 import fs from "fs";
@@ -51,7 +52,7 @@ if (isVercel && fs.existsSync(bundledDbPath) && !fs.existsSync(DB_FILE)) {
   }
 }
 
-const CURRENT_SCHEMA_VERSION = 3;
+const CURRENT_SCHEMA_VERSION = 5;
 
 const globalForDb = globalThis as unknown as {
   libsqlClient?: Client;
@@ -82,9 +83,31 @@ export function getDb(): Client {
   return globalForDb.libsqlClient;
 }
 
-export async function ensureSchemaInitialized(): Promise<Client> {
+let schemaPromise: Promise<Client> | null = null;
+
+// Concurrent callers (layout + page) share a single migration run
+export function ensureSchemaInitialized(): Promise<Client> {
+  if (globalForDb.schemaVersion === CURRENT_SCHEMA_VERSION) return Promise.resolve(getDb());
+  if (!schemaPromise) {
+    schemaPromise = runSchemaMigrations().finally(() => {
+      schemaPromise = null;
+    });
+  }
+  return schemaPromise;
+}
+
+async function runSchemaMigrations(): Promise<Client> {
   const client = getDb();
   if (globalForDb.schemaVersion === CURRENT_SCHEMA_VERSION) return client;
+
+  // Skip ~25 sequential migration round trips on cold starts when the database is already up to date
+  try {
+    const versionRes = await client.execute("PRAGMA user_version");
+    if (Number(Object.values(versionRes.rows[0] ?? {})[0]) === CURRENT_SCHEMA_VERSION) {
+      globalForDb.schemaVersion = CURRENT_SCHEMA_VERSION;
+      return client;
+    }
+  } catch {}
 
   await client.execute(`
     CREATE TABLE IF NOT EXISTS media_items (
@@ -232,6 +255,9 @@ export async function ensureSchemaInitialized(): Promise<Client> {
     );
   `);
 
+  // Drag-and-drop ordering was removed; drop its table
+  await client.execute("DROP TABLE IF EXISTS media_order");
+
   await client.execute(`
     CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -255,25 +281,57 @@ export async function ensureSchemaInitialized(): Promise<Client> {
     });
   }
 
+  try {
+    await client.execute(`PRAGMA user_version = ${CURRENT_SCHEMA_VERSION}`);
+  } catch {}
+
   globalForDb.schemaVersion = CURRENT_SCHEMA_VERSION;
   return client;
 }
 
 // Data Query Helpers
-export async function getAllMediaWithState(): Promise<MediaWithWatchState[]> {
+// Three batched queries (not 2 per title) and memoised per request, so the layout and the page share one load.
+export const getAllMediaWithState = cache(async (): Promise<MediaWithWatchState[]> => {
   const client = await ensureSchemaInitialized();
-  const itemsRes = await client.execute("SELECT * FROM media_items ORDER BY created_at DESC");
+  // Newest first
+  const [itemsRes, watchRes, episodesRes] = await client.batch(
+    [
+      "SELECT * FROM media_items ORDER BY created_at DESC",
+      "SELECT * FROM user_watch_state",
+      "SELECT * FROM episode_watch_history ORDER BY season_number ASC, episode_number ASC",
+    ],
+    "read"
+  );
 
-  const items = itemsRes.rows as unknown as MediaItem[];
-  const result: MediaWithWatchState[] = [];
+  const watchByMedia = new Map<number, any>();
+  for (const row of watchRes.rows as any[]) {
+    const key = Number(row.media_id);
+    if (!watchByMedia.has(key)) watchByMedia.set(key, row);
+  }
 
-  for (const item of items) {
-    const watchStateRes = await client.execute({
-      sql: "SELECT * FROM user_watch_state WHERE media_id = ?",
-      args: [item.id],
+  const episodesByMedia = new Map<number, EpisodeWatchHistory[]>();
+  for (const ep of episodesRes.rows as any[]) {
+    const mediaId = Number(ep.media_id);
+    const list = episodesByMedia.get(mediaId) ?? [];
+    list.push({
+      id: Number(ep.id),
+      media_id: mediaId,
+      season_number: Number(ep.season_number),
+      episode_number: Number(ep.episode_number),
+      is_watched: Boolean(ep.is_watched),
+      air_date: ep.air_date ? String(ep.air_date) : null,
+      name: ep.name ? String(ep.name) : null,
+      overview: ep.overview ? String(ep.overview) : null,
+      still_path: ep.still_path ? String(ep.still_path) : null,
     });
+    episodesByMedia.set(mediaId, list);
+  }
 
-    const rawWs = watchStateRes.rows[0] as any;
+  const today = new Date().toISOString().split("T")[0];
+  const items = itemsRes.rows as unknown as MediaItem[];
+
+  return items.map((item) => {
+    const rawWs = watchByMedia.get(Number(item.id));
     const watch_state: UserWatchState | undefined = rawWs
       ? {
         id: Number(rawWs.id),
@@ -285,33 +343,11 @@ export async function getAllMediaWithState(): Promise<MediaWithWatchState[]> {
       }
       : undefined;
 
-    const episodesRes = await client.execute({
-      sql: "SELECT * FROM episode_watch_history WHERE media_id = ? ORDER BY season_number ASC, episode_number ASC",
-      args: [item.id],
-    });
-
-    const episodes: EpisodeWatchHistory[] = episodesRes.rows.map((ep: any) => ({
-      id: Number(ep.id),
-      media_id: Number(ep.media_id),
-      season_number: Number(ep.season_number),
-      episode_number: Number(ep.episode_number),
-      is_watched: Boolean(ep.is_watched),
-      air_date: ep.air_date ? String(ep.air_date) : null,
-      name: ep.name ? String(ep.name) : null,
-      overview: ep.overview ? String(ep.overview) : null,
-      still_path: ep.still_path ? String(ep.still_path) : null,
-    }));
-
-    const total_episodes_count = episodes.length;
-    const watched_episodes_count = episodes.filter((e) => e.is_watched).length;
-
-    const today = new Date().toISOString().split("T")[0];
+    const episodes = episodesByMedia.get(Number(item.id)) ?? [];
     const next_unwatched_episode =
-      episodes.find(
-        (ep) => !ep.is_watched && ep.air_date && ep.air_date <= today
-      ) || null;
+      episodes.find((ep) => !ep.is_watched && ep.air_date && ep.air_date <= today) || null;
 
-    result.push({
+    return {
       ...item,
       id: Number(item.id),
       tmdb_id: Number(item.tmdb_id),
@@ -322,14 +358,12 @@ export async function getAllMediaWithState(): Promise<MediaWithWatchState[]> {
       metacritic_rating: item.metacritic_rating ? String(item.metacritic_rating) : null,
       watch_state,
       episodes,
-      total_episodes_count,
-      watched_episodes_count,
+      total_episodes_count: episodes.length,
+      watched_episodes_count: episodes.filter((e) => e.is_watched).length,
       next_unwatched_episode,
-    });
-  }
-
-  return result;
-}
+    };
+  });
+});
 
 export async function getUserSettings(): Promise<UserSettings> {
   const client = await ensureSchemaInitialized();
@@ -578,5 +612,3 @@ export async function deleteUser(id: number): Promise<void> {
     args: [id],
   });
 }
-
-

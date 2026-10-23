@@ -2,11 +2,9 @@
 
 import { useState, useEffect, useRef } from "react";
 import { ShieldAlert, X } from "lucide-react";
-import { getCurrentUserAction } from "@/app/actions/auth-actions";
 
-export function GuestBanner() {
+export function GuestBanner({ isGuest }: { isGuest: boolean }) {
   const [isVisible, setIsVisible] = useState(false);
-  const [loading, setLoading] = useState(true);
   const [isInteracting, setIsInteracting] = useState(false);
   const [isOverflowing, setIsOverflowing] = useState(false);
 
@@ -17,22 +15,14 @@ export function GuestBanner() {
   const scrollLeftRef = useRef(0);
   const touchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
+  // The session is known from the server render, so no request is needed
   useEffect(() => {
-    async function checkBanner() {
-      try {
-        const user = await getCurrentUserAction();
-        const isDismissed = localStorage.getItem("bingepulse_guest_banner_dismissed") === "true";
-        if (!user && !isDismissed) {
-          setIsVisible(true);
-        }
-      } catch (err) {
-        console.error("Error checking guest banner state:", err);
-      } finally {
-        setLoading(false);
-      }
-    }
-    checkBanner();
-  }, []);
+    let isDismissed = false;
+    try {
+      isDismissed = localStorage.getItem("bingepulse_guest_banner_dismissed") === "true";
+    } catch {}
+    setIsVisible(isGuest && !isDismissed);
+  }, [isGuest]);
 
   useEffect(() => {
     if (!isVisible) return;
@@ -86,7 +76,7 @@ export function GuestBanner() {
     setIsInteracting(false);
   };
 
-  if (loading || !isVisible) return null;
+  if (!isVisible) return null;
 
   const bannerText =
     "Guests can view all lists and search details, but are restricted from database-writing operations (tracking, watching, deleting).";

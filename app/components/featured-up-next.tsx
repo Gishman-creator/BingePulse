@@ -1,6 +1,5 @@
 "use client";
 
-import { useState, useEffect } from "react";
 import { MediaWithWatchState } from "@/lib/types";
 import { MediaCard } from "@/app/components/ui/media-card";
 
@@ -9,36 +8,7 @@ interface FeaturedUpNextProps {
 }
 
 export function FeaturedUpNext({ initialItems }: FeaturedUpNextProps) {
-  const [items, setItems] = useState<MediaWithWatchState[]>(initialItems);
-
-  // Synchronize and respect custom ordering from the Up Next page
-  useEffect(() => {
-    try {
-      const storageKey = "bingepulse_order_up_next";
-      const savedRaw = localStorage.getItem(storageKey);
-      if (savedRaw) {
-        const savedIds: number[] = JSON.parse(savedRaw);
-        const itemMap = new Map(initialItems.map((item) => [item.id, item]));
-        const sorted: MediaWithWatchState[] = [];
-
-        for (const id of savedIds) {
-          const it = itemMap.get(id);
-          if (it) {
-            sorted.push(it);
-            itemMap.delete(id);
-          }
-        }
-        itemMap.forEach((it) => sorted.push(it));
-        setItems(sorted);
-      } else {
-        setItems(initialItems);
-      }
-    } catch {
-      setItems(initialItems);
-    }
-  }, [initialItems]);
-
-  const displayTitles = items.slice(0, 8);
+  const displayTitles = initialItems.slice(0, 8);
 
   if (displayTitles.length === 0) {
     return (

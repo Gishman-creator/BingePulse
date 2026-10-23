@@ -737,5 +737,3 @@ export async function createTestNotificationAction(type: "movie" | "tv") {
   revalidatePath("/");
   return { success: true };
 }
-
-

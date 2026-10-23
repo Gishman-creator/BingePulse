@@ -16,6 +16,7 @@ import { ProfileDropdown } from "./profile-dropdown";
 import { NotificationCenter } from "./notification-center";
 
 interface HeaderProps {
+  initialUser?: { email: string; role: "admin" | "user" } | null;
   counts?: {
     upNext: number;
     trackedSeries: number;
@@ -24,7 +25,7 @@ interface HeaderProps {
   };
 }
 
-export function Header({ counts }: HeaderProps) {
+export function Header({ counts, initialUser = null }: HeaderProps) {
   const pathname = usePathname();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const mobileMenuRef = useRef<HTMLDivElement>(null);
@@ -147,7 +148,7 @@ export function Header({ counts }: HeaderProps) {
           <NotificationCenter />
 
           {/* Profile Dropdown (Includes Login/Logout and Theme Switcher) */}
-          <ProfileDropdown />
+          <ProfileDropdown initialUser={initialUser} />
 
           {/* Mobile Hamburger Menu Toggle */}
           <button

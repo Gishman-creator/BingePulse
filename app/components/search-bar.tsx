@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { Search, Plus, Loader2, Film, Tv, Check, Sparkles, Clapperboard } from "lucide-react";
-import { addMediaAction, searchTmdbAction } from "@/app/actions/media-actions";
+import { addMediaAction } from "@/app/actions/media-actions";
 import { TmdbSearchResult } from "@/lib/types";
 import {
   Tooltip,
@@ -34,8 +34,9 @@ export function SearchBar({ large = false, className = "" }: SearchBarProps) {
       if (query.trim().length >= 2) {
         setLoading(true);
         try {
-          const res = await searchTmdbAction(query);
-          setResults(res || []);
+          const res = await fetch(`/api/search?q=${encodeURIComponent(query.trim())}`);
+          if (!res.ok) throw new Error(`Search failed (${res.status})`);
+          setResults((await res.json()) || []);
         } catch (err) {
           console.error("Search error:", err);
           setResults([]);

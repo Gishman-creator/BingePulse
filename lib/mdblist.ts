@@ -11,6 +11,8 @@ export interface MdblistRatings {
   certification?: string | null;
   age_rating?: number | string | null;
   score?: number | null;
+  isAnime?: boolean;
+  onCrunchyroll?: boolean;
 }
 
 /**
@@ -58,6 +60,12 @@ export async function fetchMdblistRatings(
         }
       });
     }
+
+    // Only genuine anime (MDBList "Anime" genre) or titles streaming on Crunchyroll should get a Crunchyroll score
+    ratings.isAnime = Array.isArray(data.genres)
+      && data.genres.some((g: any) => String(g?.title || "").toLowerCase() === "anime");
+    ratings.onCrunchyroll = Array.isArray(data.watch_providers)
+      && data.watch_providers.some((p: any) => /crunchyroll/i.test(String(p?.name || "")));
 
     if (data.score && !ratings.score) ratings.score = data.score;
     if (data.certification) ratings.certification = String(data.certification).trim();

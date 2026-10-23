@@ -1,0 +1,182 @@
+"use client";
+
+import {
+  Bell,
+  Calendar,
+  CheckCheck,
+  Clapperboard,
+  ExternalLink,
+  EyeOff,
+  Sparkles,
+  Trash2,
+  Tv,
+} from "lucide-react";
+import { NotificationItem } from "@/lib/types";
+import { formatNotificationMessage, formatTimeAgo } from "@/lib/date-utils";
+
+const TYPE_META: Record<string, { label: string; icon: typeof Bell }> = {
+  new_season: { label: "New season", icon: Tv },
+  episode_air: { label: "New episode", icon: Calendar },
+  movie_release: { label: "Release", icon: Sparkles },
+  general: { label: "Update", icon: Bell },
+};
+
+interface NotificationRowProps {
+  notification: NotificationItem;
+  /** Tighter layout for the bell dropdown */
+  compact?: boolean;
+  onClick: (e: React.MouseEvent) => void;
+  onContextMenu: (e: React.MouseEvent) => void;
+  onTouchStart: (e: React.TouchEvent) => void;
+  onTouchMove: (e: React.TouchEvent) => void;
+  onTouchEnd: () => void;
+}
+
+export function NotificationRow({
+  notification: n,
+  compact = false,
+  onClick,
+  onContextMenu,
+  onTouchStart,
+  onTouchMove,
+  onTouchEnd,
+}: NotificationRowProps) {
+  const meta = TYPE_META[n.type] ?? TYPE_META.general;
+  const TypeIcon = meta.icon;
+  const FallbackIcon = n.media_type === "movie" ? Clapperboard : n.media_type === "tv" ? Tv : meta.icon;
+  const unread = !n.is_read;
+
+  return (
+    <div
+      onClick={onClick}
+      onContextMenu={onContextMenu}
+      onTouchStart={onTouchStart}
+      onTouchMove={onTouchMove}
+      onTouchEnd={onTouchEnd}
+      className={`group relative flex items-stretch select-none cursor-pointer overflow-hidden transition-colors ${
+        compact
+          ? `gap-3 min-h-[76px] hover:bg-background/70`
+          : "gap-4 min-h-[92px] rounded-2xl border bg-card/60 border-border/60 hover:bg-card hover:border-border hover:shadow-sm"
+      }`}
+    >
+      {/* Poster: flush with the left, top and bottom edges */}
+      <div
+        className={`relative flex-shrink-0 self-stretch bg-muted/50 border-r border-border/40 overflow-hidden ${
+          compact ? "w-[4.5rem]" : "w-16 sm:w-20"
+        } ${unread ? "" : "opacity-70"}`}
+      >
+        {n.poster_path ? (
+          /* eslint-disable-next-line @next/next/no-img-element */
+          <img src={n.poster_path} alt={n.media_title || n.title} className="absolute inset-0 w-full h-full object-cover" />
+        ) : (
+          <div className="absolute inset-0 flex items-center justify-center text-muted-foreground">
+            <FallbackIcon className={compact ? "w-5 h-5" : "w-6 h-6"} />
+          </div>
+        )}
+      </div>
+
+      {/* Body */}
+      <div className={`flex-1 min-w-0 flex flex-col justify-center gap-1 ${compact ? "py-3 pr-4" : "py-3.5 pr-4"}`}>
+        <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+          <TypeIcon className="w-3 h-3 flex-shrink-0" />
+          <span className="whitespace-nowrap">{meta.label}</span>
+          <span aria-hidden="true">·</span>
+          <span className="normal-case tracking-normal font-medium whitespace-nowrap truncate">
+            {formatTimeAgo(n.created_at)}
+          </span>
+          {unread && (
+            <span className="ml-auto px-1.5 py-px rounded bg-foreground text-background text-[9px] font-bold tracking-wide flex-shrink-0">
+              NEW
+            </span>
+          )}
+        </div>
+        <p
+          className={`leading-snug line-clamp-1 ${compact ? "text-[13px]" : "text-sm"} ${
+            unread ? "font-bold text-foreground" : "font-medium text-foreground/70"
+          }`}
+        >
+          {n.title}
+        </p>
+        <p className={`text-muted-foreground leading-relaxed line-clamp-2 ${compact ? "text-xs" : "text-[13px]"} ${unread ? "" : "opacity-80"}`}>
+          {formatNotificationMessage(n.message)}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+export interface NotificationContextMenuState {
+  notification: NotificationItem;
+  x: number;
+  y: number;
+  placement: "above" | "below";
+}
+
+interface NotificationContextMenuProps {
+  state: NotificationContextMenuState;
+  menuRef: React.RefObject<HTMLDivElement | null>;
+  onOpen: (n: NotificationItem) => void;
+  onToggleRead: (n: NotificationItem) => void;
+  onDelete: (n: NotificationItem) => void;
+}
+
+const MENU_BUTTON =
+  "flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-transparent whitespace-nowrap text-xs font-semibold transition-colors cursor-pointer";
+
+/** Right-click / long-press menu. Labels never wrap: the menu is as wide as its content. */
+export function NotificationContextMenu({
+  state,
+  menuRef,
+  onOpen,
+  onToggleRead,
+  onDelete,
+}: NotificationContextMenuProps) {
+  const n = state.notification;
+  return (
+    <div
+      ref={menuRef}
+      style={{ top: `${state.y}px`, left: `${state.x}px` }}
+      className={`fixed z-[200] w-max max-w-[calc(100vw-1rem)] -translate-x-1/2 ${
+        state.placement === "below" ? "mt-2" : "-translate-y-full mb-2"
+      } bg-secondary border border-border shadow-2xl ring-1 ring-black/5 rounded-2xl p-1 flex flex-nowrap items-center gap-0.5 animate-in fade-in zoom-in-95 duration-150 select-none pointer-events-auto`}
+      onClick={(e) => e.stopPropagation()}
+    >
+      {n.media_id && (
+        <>
+          <button
+            onClick={() => onOpen(n)}
+            className={`${MENU_BUTTON} text-foreground/90 hover:text-foreground hover:bg-foreground/10 hover:border-border/40`}
+          >
+            <ExternalLink className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" />
+            <span>Open</span>
+          </button>
+          <div className="h-4 w-px bg-border/60 flex-shrink-0" />
+        </>
+      )}
+
+      <button
+        onClick={() => onToggleRead(n)}
+        className={`${MENU_BUTTON} text-foreground/90 hover:text-foreground hover:bg-foreground/10 hover:border-border/40`}
+      >
+        {n.is_read ? (
+          <>
+            <EyeOff className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" />
+            <span>Mark Unread</span>
+          </>
+        ) : (
+          <>
+            <CheckCheck className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" />
+            <span>Mark Read</span>
+          </>
+        )}
+      </button>
+
+      <div className="h-4 w-px bg-border/60 flex-shrink-0" />
+
+      <button onClick={() => onDelete(n)} className={`${MENU_BUTTON} text-foreground/90 hover:text-rose-500 hover:bg-rose-500/10`}>
+        <Trash2 className="w-3.5 h-3.5 flex-shrink-0" />
+        <span>Delete</span>
+      </button>
+    </div>
+  );
+}

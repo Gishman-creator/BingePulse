@@ -3,6 +3,7 @@ import { Outfit, DM_Sans } from "next/font/google";
 import "./globals.css";
 import { ThemeProvider } from "@/app/components/theme-provider";
 import { Header } from "@/app/components/header";
+import { getSessionUser } from "@/lib/auth-utils";
 import { GuestBanner } from "@/app/components/guest-banner";
 import { TooltipProvider } from "@/app/components/ui/tooltip";
 import { getUserSettings, getAllMediaWithState } from "@/lib/db";
@@ -36,8 +37,11 @@ export default async function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const settings = await getUserSettings();
-  const allMedia = await getAllMediaWithState();
+  const [settings, allMedia, sessionUser] = await Promise.all([
+    getUserSettings(),
+    getAllMediaWithState(),
+    getSessionUser(),
+  ]);
 
   const today = new Date().toISOString().split("T")[0];
 
@@ -80,8 +84,9 @@ export default async function RootLayout({
       <body className="min-h-screen bg-background text-foreground flex flex-col font-body">
         <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false}>
           <TooltipProvider>
-            <GuestBanner />
+            <GuestBanner isGuest={!sessionUser} />
             <Header
+              initialUser={sessionUser ? { email: sessionUser.email, role: sessionUser.role } : null}
               counts={{
                 upNext: upNextCount,
                 trackedSeries: trackedSeriesCount,

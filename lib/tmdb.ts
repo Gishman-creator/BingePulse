@@ -183,7 +183,12 @@ export async function searchTmdb(query: string): Promise<TmdbSearchResult[]> {
   return [];
 }
 
-export async function fetchTmdbDetails(tmdbId: number, mediaType: MediaType, bypassCache: boolean = false) {
+async function fetchTmdbDetailsUncached(
+  tmdbId: number,
+  mediaType: MediaType,
+  bypassCache: boolean = false,
+  skipEpisodes: boolean = false
+) {
   const apiKey = process.env.TMDB_API_KEY?.trim();
 
   let data: any = null;
@@ -193,6 +198,9 @@ export async function fetchTmdbDetails(tmdbId: number, mediaType: MediaType, byp
   const fetchOptions: RequestInit = bypassCache
     ? { cache: "no-store" }
     : { next: { revalidate: 3600 } };
+
+  // MDBList ratings don't depend on anything else: start them now and await later
+  const mdblistPromise = fetchMdblistRatings(tmdbId, mediaType);
 
   if (apiKey) {
     try {
@@ -219,44 +227,46 @@ export async function fetchTmdbDetails(tmdbId: number, mediaType: MediaType, byp
   // 1. Fetch TVMaze Episodes for accurate series & anime season matching
   let episodes: { season_number: number; episode_number: number; air_date: string; name?: string; overview?: string; still_path?: string | null }[] = [];
 
-  if (mediaType === "tv") {
+  if (mediaType === "tv" && !skipEpisodes) {
     if (data?.seasons && apiKey) {
       const isToken = apiKey.length > 50;
       const headers: Record<string, string> = { accept: "application/json" };
       if (isToken) headers["Authorization"] = `Bearer ${apiKey}`;
 
-      const tmdbEps: any[] = [];
-      for (const season of data.seasons) {
-        if (season.season_number === 0) continue; // skip specials
-        try {
-          const sUrl = isToken
-            ? `${TMDB_BASE_URL}/tv/${tmdbId}/season/${season.season_number}`
-            : `${TMDB_BASE_URL}/tv/${tmdbId}/season/${season.season_number}?api_key=${apiKey}`;
+      // Fetch every season and the TVMaze schedule concurrently instead of one after another
+      const tvmazePromise = fetchTvmazeEpisodes(titleName || `Show #${tmdbId}`, imdbId, bypassCache).catch(() => null);
 
-          const sRes = await fetch(sUrl, { headers, ...fetchOptions });
-          if (sRes.ok) {
-            const sData = await sRes.json();
-            if (sData.episodes) {
-              tmdbEps.push(
-                ...sData.episodes.map((ep: any) => ({
-                  season_number: ep.season_number,
-                  episode_number: ep.episode_number,
-                  air_date: ep.air_date || "2024-01-01",
-                  name: ep.name || `Episode ${ep.episode_number}`,
-                  overview: ep.overview || "",
-                  still_path: ep.still_path ? getImageUrl(ep.still_path) : (data.backdrop_path ? getImageUrl(data.backdrop_path) : null),
-                }))
-              );
+      const seasonResults = await Promise.all(
+        data.seasons
+          .filter((season: any) => season.season_number !== 0) // skip specials
+          .map(async (season: any) => {
+            try {
+              const sUrl = isToken
+                ? `${TMDB_BASE_URL}/tv/${tmdbId}/season/${season.season_number}`
+                : `${TMDB_BASE_URL}/tv/${tmdbId}/season/${season.season_number}?api_key=${apiKey}`;
+
+              const sRes = await fetch(sUrl, { headers, ...fetchOptions });
+              if (!sRes.ok) return [];
+              const sData = await sRes.json();
+              return (sData.episodes || []).map((ep: any) => ({
+                season_number: ep.season_number,
+                episode_number: ep.episode_number,
+                air_date: ep.air_date || "2024-01-01",
+                name: ep.name || `Episode ${ep.episode_number}`,
+                overview: ep.overview || "",
+                still_path: ep.still_path ? getImageUrl(ep.still_path) : (data.backdrop_path ? getImageUrl(data.backdrop_path) : null),
+              }));
+            } catch (err) {
+              console.warn(`Error fetching TMDb season ${season.season_number}:`, err);
+              return [];
             }
-          }
-        } catch (err) {
-          console.warn(`Error fetching TMDb season ${season.season_number}:`, err);
-        }
-      }
+          })
+      );
+      const tmdbEps: any[] = seasonResults.flat();
 
       // Now try to fetch TVMaze episodes to align them
       try {
-        const tvmazeEps = await fetchTvmazeEpisodes(titleName || `Show #${tmdbId}`, imdbId, bypassCache);
+        const tvmazeEps = await tvmazePromise;
         if (tvmazeEps && tvmazeEps.length > 0) {
           // Sort both by season and episode number to match overall index
           const sortedTmdb = [...tmdbEps].sort((a, b) => {
@@ -311,7 +321,7 @@ export async function fetchTmdbDetails(tmdbId: number, mediaType: MediaType, byp
   }
 
   // 2. Fetch MDBList Multi-Platform Ratings (IMDb, Rotten Tomatoes, Popcorn, TMDb, Metacritic, Anime)
-  const mdblistRatings = await fetchMdblistRatings(tmdbId, mediaType);
+  const mdblistRatings = await mdblistPromise;
 
   if (data) {
     // Parse genres string
@@ -378,7 +388,7 @@ export async function fetchTmdbDetails(tmdbId: number, mediaType: MediaType, byp
       popcorn_rating: mdblistRatings?.popcorn ? String(mdblistRatings.popcorn) : null,
       tmdb_rating: tmdbScore,
       metacritic_rating: mdblistRatings?.metacritic ? String(mdblistRatings.metacritic) : null,
-      anime_rating: isAnime && mdblistRatings?.myanimelist ? String(mdblistRatings.myanimelist) : null,
+      anime_rating: (mdblistRatings?.isAnime || mdblistRatings?.onCrunchyroll) && mdblistRatings?.myanimelist ? String(mdblistRatings.myanimelist) : null,
       certification: cert,
       age_rating: ageRating,
       episodes,
@@ -426,7 +436,7 @@ export async function fetchTmdbDetails(tmdbId: number, mediaType: MediaType, byp
       popcorn_rating: mdblistRatings?.popcorn ? String(mdblistRatings.popcorn) : null,
       tmdb_rating: mdblistRatings?.tmdb ? String(mdblistRatings.tmdb) : null,
       metacritic_rating: mdblistRatings?.metacritic ? String(mdblistRatings.metacritic) : null,
-      anime_rating: mockIsAnime && mdblistRatings?.myanimelist ? String(mdblistRatings.myanimelist) : null,
+      anime_rating: (mdblistRatings?.isAnime || mdblistRatings?.onCrunchyroll) && mdblistRatings?.myanimelist ? String(mdblistRatings.myanimelist) : null,
       certification: mdblistRatings?.certification || "PG-13",
       age_rating: mdblistRatings?.age_rating || 13,
       episodes,
@@ -435,4 +445,28 @@ export async function fetchTmdbDetails(tmdbId: number, mediaType: MediaType, byp
 
   // If not found in TMDB or mock list, return null to trigger 404 Not Found page
   return null;
+}
+
+// Short-lived in-memory memo on top of the fetch Data Cache: concurrent callers (metadata + page) share one
+// in-flight load and repeat visits within a minute skip the network entirely.
+const DETAILS_MEMO_TTL_MS = 60_000;
+const detailsMemo = new Map<string, { at: number; promise: Promise<Awaited<ReturnType<typeof fetchTmdbDetailsUncached>>> }>();
+
+export async function fetchTmdbDetails(
+  tmdbId: number,
+  mediaType: MediaType,
+  bypassCache: boolean = false,
+  skipEpisodes: boolean = false
+) {
+  if (bypassCache) return fetchTmdbDetailsUncached(tmdbId, mediaType, true, skipEpisodes);
+
+  const key = `${mediaType}:${tmdbId}:${skipEpisodes ? "lite" : "full"}`;
+  const hit = detailsMemo.get(key);
+  if (hit && Date.now() - hit.at < DETAILS_MEMO_TTL_MS) return hit.promise;
+
+  const promise = fetchTmdbDetailsUncached(tmdbId, mediaType, false, skipEpisodes);
+  detailsMemo.set(key, { at: Date.now(), promise });
+  promise.catch(() => detailsMemo.delete(key));
+  if (detailsMemo.size > 200) detailsMemo.delete(detailsMemo.keys().next().value as string);
+  return promise;
 }
