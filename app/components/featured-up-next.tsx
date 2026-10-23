@@ -13,7 +13,7 @@ export function FeaturedUpNext({ initialItems }: FeaturedUpNextProps) {
   if (displayTitles.length === 0) {
     return (
       <div className="p-8 text-center bg-card/40 border border-border/40 rounded-2xl text-xs text-muted-foreground">
-        No pending items in your Up Next queue right now. Use the search bar above to track new titles or seed the demo library!
+        You are not watching anything right now. Mark an episode as watched and the show will appear here.
       </div>
     );
   }

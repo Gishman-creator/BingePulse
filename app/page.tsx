@@ -21,8 +21,7 @@ export default async function HomeHubPage() {
 
   // Up Next Queue items: currently-watching shows first (latest watched first), then everything else
   const { watching, remaining } = getUpNextGroups(allMedia, today);
-  const upNextList = [...watching, ...remaining];
-  const upNextCount = upNextList.length;
+  const upNextCount = watching.length + remaining.length;
 
   // Tracked Series
   const trackedSeries = allMedia.filter((m) => m.media_type === "tv");
@@ -153,20 +152,23 @@ export default async function HomeHubPage() {
       </div>
 
       {/* Up Next Quick Preview Poster Grid */}
-      <div className="space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="font-heading font-extrabold text-xl flex items-center gap-2">
-            Featured Up Next Queue
-          </h2>
+      <div className="space-y-6">
+        <div className="flex items-end justify-between gap-4">
+          <div className="min-w-0">
+            <h2 className="font-heading font-extrabold text-xl">Currently Watching</h2>
+            <p className="text-xs text-muted-foreground mt-1 leading-4">
+              Shows you've started, latest watched first
+            </p>
+          </div>
           <Link
             href="/up-next"
-            className="text-xs font-semibold text-primary hover:underline flex items-center gap-1"
+            className="text-xs font-semibold leading-4 text-primary hover:underline flex items-center gap-1 flex-shrink-0"
           >
-            View All Up Next <ArrowRight className="w-3.5 h-3.5" />
+            View All <ArrowRight className="w-3.5 h-3.5" />
           </Link>
         </div>
 
-        <FeaturedUpNext initialItems={upNextList} />
+        <FeaturedUpNext initialItems={watching} />
       </div>
     </div>
   );
