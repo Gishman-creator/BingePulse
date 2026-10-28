@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { usePathname, useSearchParams } from "next/navigation";
 import {
   ArrowRight,
   CheckCircle2,
@@ -60,6 +61,78 @@ interface CategoryViewProps {
 }
 
 type TypeFilter = "all" | "movie" | "tv";
+
+const SCROLL_KEY_PREFIX = "bingepulse_scroll:";
+
+// Remembers the scroll position per URL (the URL carries the view state), and puts it back after a
+// refresh or when returning from a title page. Restoring retries briefly because the page may not be
+// full height yet, and stops as soon as the user scrolls themselves.
+function useScrollRestoration(urlKey: string) {
+  const keyRef = useRef(urlKey);
+  const restoringRef = useRef(false);
+
+  const write = () => {
+    try {
+      sessionStorage.setItem(SCROLL_KEY_PREFIX + keyRef.current, String(Math.round(window.scrollY)));
+    } catch {}
+  };
+
+  useEffect(() => {
+    let saved = 0;
+    try {
+      saved = Number(sessionStorage.getItem(SCROLL_KEY_PREFIX + keyRef.current)) || 0;
+    } catch {}
+
+    restoringRef.current = saved > 0;
+    let frame = 0;
+    let attempts = 0;
+    const stopRestoring = () => {
+      restoringRef.current = false;
+    };
+
+    const restore = () => {
+      if (!restoringRef.current) return;
+      if (Math.abs(window.scrollY - saved) > 2) window.scrollTo({ top: saved, behavior: "instant" as ScrollBehavior });
+      if (++attempts < 40) frame = requestAnimationFrame(restore);
+      else restoringRef.current = false;
+    };
+    if (restoringRef.current) frame = requestAnimationFrame(restore);
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onScroll = () => {
+      if (restoringRef.current) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        write();
+      }, 100);
+    };
+
+    window.addEventListener("wheel", stopRestoring, { passive: true });
+    window.addEventListener("touchstart", stopRestoring, { passive: true });
+    window.addEventListener("keydown", stopRestoring);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      cancelAnimationFrame(frame);
+      // Flush a pending save so leaving for a title page keeps the latest position
+      if (timer) {
+        clearTimeout(timer);
+        write();
+      }
+      window.removeEventListener("wheel", stopRestoring);
+      window.removeEventListener("touchstart", stopRestoring);
+      window.removeEventListener("keydown", stopRestoring);
+      window.removeEventListener("scroll", onScroll);
+    };
+  }, []);
+
+  // Declared after the restore effect so the first run never overwrites the saved position
+  // The view changed (e.g. View All): keep the current position under the new URL, so refreshing right away works
+  useEffect(() => {
+    keyRef.current = urlKey;
+    if (!restoringRef.current) write();
+  }, [urlKey]);
+}
 
 // Hide cards beyond the first `rows` rows for each breakpoint's column count (2 / 3 / 4 / 5)
 function previewVisibility(index: number, rows: number) {
@@ -161,10 +234,20 @@ export function CategoryView({
   emptyTitle,
   emptyMessage,
 }: CategoryViewProps) {
-  const [query, setQuery] = useState("");
-  const [typeFilter, setTypeFilter] = useState<TypeFilter>("all");
-  const [expandedKey, setExpandedKey] = useState<string | null>(null);
-  const [page, setPage] = useState(1);
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+
+  // View state lives in the URL (?view=…&page=…&q=…&type=…) so refresh and back navigation keep it
+  const [query, setQuery] = useState(() => searchParams.get("q") ?? "");
+  const [typeFilter, setTypeFilter] = useState<TypeFilter>(() => {
+    const t = searchParams.get("type");
+    return t === "movie" || t === "tv" ? t : "all";
+  });
+  const [expandedKey, setExpandedKey] = useState<string | null>(() => {
+    const v = searchParams.get("view");
+    return v && sections.some((s) => s.key === v && s.previewRows) ? v : null;
+  });
+  const [page, setPage] = useState(() => Math.max(1, Number(searchParams.get("page")) || 1));
   const inputRef = useRef<HTMLInputElement>(null);
   const topRef = useRef<HTMLDivElement>(null);
 
@@ -193,10 +276,35 @@ export function CategoryView({
   const tvCount = allItems.length - movieCount;
   const totalVisible = filteredSections.reduce((n, s) => n + s.visible.length, 0);
 
-  // Back to page 1 whenever the result set changes
+  // Back to page 1 whenever the result set changes (but not on first render, which may restore a page from the URL)
+  const filtersRef = useRef({ normalizedQuery, typeFilter, expandedKey });
   useEffect(() => {
-    setPage(1);
+    const prev = filtersRef.current;
+    if (
+      prev.normalizedQuery !== normalizedQuery ||
+      prev.typeFilter !== typeFilter ||
+      prev.expandedKey !== expandedKey
+    ) {
+      setPage(1);
+    }
+    filtersRef.current = { normalizedQuery, typeFilter, expandedKey };
   }, [normalizedQuery, typeFilter, expandedKey]);
+
+  // Mirror the view state into the URL without adding history entries or triggering a navigation
+  useEffect(() => {
+    const params = new URLSearchParams();
+    if (expandedKey) params.set("view", expandedKey);
+    if (page > 1) params.set("page", String(page));
+    if (query.trim()) params.set("q", query.trim());
+    if (typeFilter !== "all") params.set("type", typeFilter);
+    const qs = params.toString();
+    const url = qs ? `${pathname}?${qs}` : pathname;
+    if (url !== `${window.location.pathname}${window.location.search}`) {
+      window.history.replaceState(window.history.state, "", url);
+    }
+  }, [expandedKey, page, query, typeFilter, pathname]);
+
+  useScrollRestoration(`${pathname}?${searchParams.toString()}`);
 
   const goToPage = (next: number) => {
     setPage(next);

@@ -502,12 +502,28 @@ export async function checkForUpdatesAction(force: boolean = false) {
           item.episodes?.map((ep) => `${ep.season_number}-${ep.episode_number}`) || []
         );
 
+        // Only append episodes after the last one already tracked. Anything earlier is a numbering
+        // mismatch between sources, not a new episode, and must not be re-added as unwatched.
+        const lastTracked = (item.episodes || []).reduce(
+          (max, e) =>
+            e.season_number > max.s || (e.season_number === max.s && e.episode_number > max.e)
+              ? { s: e.season_number, e: e.episode_number }
+              : max,
+          { s: 0, e: 0 }
+        );
+        const isBackfill = (ep: { season_number: number; episode_number: number }) =>
+          lastTracked.s > 0 &&
+          (ep.season_number < lastTracked.s ||
+            (ep.season_number === lastTracked.s && ep.episode_number <= lastTracked.e));
+
         let addedNewSeason = false;
         let newEpisodesCount = 0;
 
         for (const ep of details.episodes) {
           const key = `${ep.season_number}-${ep.episode_number}`;
           if (!existingEps.has(key)) {
+            // Episodes that aired before the title was tracked are never "new"
+            if (isBackfill(ep) || (ep.air_date && ep.air_date <= itemTrackedDate)) continue;
             await client.execute({
               sql: `INSERT INTO episode_watch_history (media_id, season_number, episode_number, is_watched, air_date, name, overview, still_path)
                     VALUES (?, ?, ?, 0, ?, ?, ?, ?)`,

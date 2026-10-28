@@ -278,23 +278,29 @@ async function fetchTmdbDetailsUncached(
             return a.episode_number - b.episode_number;
           });
 
-          // Create a lookup map for TVMaze episodes by S-E key and index
+          // Create a lookup map for TVMaze episodes by S-E key
           const tvmazeKeyMap = new Map<string, any>();
           sortedTvmaze.forEach((tvEp) => {
             tvmazeKeyMap.set(`${tvEp.season_number}-${tvEp.episode_number}`, tvEp);
           });
 
-          // Match TMDb episodes to TVMaze episode air_date
+          // When both sources list the same number of episodes, align them by position: TVMaze then
+          // supplies the season split (anime that TMDb lumps into one season) and the air dates.
+          // When the counts differ the sources are structured differently (e.g. Re:Zero), and positional
+          // matching would pull later seasons into earlier ones, so keep TMDb's numbering and only
+          // borrow air dates from exact season/episode matches.
+          const alignByPosition = sortedTmdb.length === sortedTvmaze.length;
           episodes = sortedTmdb.map((tmdbEp, idx) => {
             const key = `${tmdbEp.season_number}-${tmdbEp.episode_number}`;
-            const matchedTvmazeEp = tvmazeKeyMap.get(key) || sortedTvmaze[idx];
-            const tvmazeAirDate = matchedTvmazeEp && matchedTvmazeEp.air_date ? matchedTvmazeEp.air_date : null;
+            const matchedTvmazeEp = alignByPosition
+              ? tvmazeKeyMap.get(key) || sortedTvmaze[idx]
+              : tvmazeKeyMap.get(key);
 
             return {
               ...tmdbEp,
-              season_number: matchedTvmazeEp ? matchedTvmazeEp.season_number : tmdbEp.season_number,
-              episode_number: matchedTvmazeEp ? matchedTvmazeEp.episode_number : tmdbEp.episode_number,
-              air_date: tvmazeAirDate || tmdbEp.air_date,
+              season_number: alignByPosition && matchedTvmazeEp ? matchedTvmazeEp.season_number : tmdbEp.season_number,
+              episode_number: alignByPosition && matchedTvmazeEp ? matchedTvmazeEp.episode_number : tmdbEp.episode_number,
+              air_date: matchedTvmazeEp?.air_date || tmdbEp.air_date,
             };
           });
         } else {

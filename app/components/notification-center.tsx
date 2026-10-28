@@ -67,6 +67,9 @@ export function NotificationCenter() {
         }
       } catch (e) {
         console.error("Error during checkup:", e);
+      } finally {
+        // The checkup can create notifications even when its response is lost (timeout, reload), so always re-read them
+        refresh(true);
       }
     };
 
@@ -74,10 +77,25 @@ export function NotificationCenter() {
 
   }, []);
 
-  // Periodically refresh notifications when opening the dropdown
+  // Keep the bell badge current without needing the panel: poll while visible and catch up on focus
+  useEffect(() => {
+    const refreshIfVisible = () => {
+      if (document.visibilityState === "visible") refresh(true);
+    };
+    const interval = setInterval(refreshIfVisible, 30_000);
+    document.addEventListener("visibilitychange", refreshIfVisible);
+    window.addEventListener("focus", refreshIfVisible);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", refreshIfVisible);
+      window.removeEventListener("focus", refreshIfVisible);
+    };
+  }, []);
+
+  // Refresh when opening the dropdown
   useEffect(() => {
     if (isOpen) {
-      refresh(false);
+      refresh(true);
     }
   }, [isOpen]);
 
