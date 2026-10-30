@@ -5,7 +5,6 @@ import { getUpNextGroups } from "@/lib/up-next";
 export const revalidate = 0;
 
 export default async function UpNextPage() {
-  throw new Error("Layout failure");
   const allMedia = await getAllMediaWithState();
   const today = new Date().toISOString().split("T")[0];
 
