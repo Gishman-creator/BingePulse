@@ -32,7 +32,7 @@ export function Header({ counts, initialUser = null }: HeaderProps) {
   const mobileButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
+    function handleClickOutside(event: Event) {
       if (
         isMobileMenuOpen &&
         mobileMenuRef.current &&
@@ -43,8 +43,8 @@ export function Header({ counts, initialUser = null }: HeaderProps) {
         setIsMobileMenuOpen(false);
       }
     }
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
+    document.addEventListener("pointerdown", handleClickOutside);
+    return () => document.removeEventListener("pointerdown", handleClickOutside);
   }, [isMobileMenuOpen]);
 
   const navLinks = [

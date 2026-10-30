@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { createPortal } from "react-dom";
 import {
   Calendar,
   CheckCircle2,
@@ -25,6 +26,7 @@ import {
   toggleMovieWatchedAction,
   toggleEpisodeWatchedAction,
   markSeasonWatchedAction,
+  markEpisodesUpToAction,
   deleteMediaAction,
   syncAiredEpisodesAction,
   addMediaAction,
@@ -126,6 +128,36 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
         return ep;
       })
     );
+  };
+
+  const handleMarkUpTo = async (seasonNum: number, epNum: number) => {
+    const todayStr = new Date().toISOString().split("T")[0];
+    const seasonFloor = seasonNum > 0 ? 1 : 0;
+    const isTarget = (ep: EpisodeWatchHistory) =>
+      ep.season_number >= seasonFloor &&
+      (ep.season_number < seasonNum || (ep.season_number === seasonNum && ep.episode_number <= epNum)) &&
+      !!ep.air_date &&
+      ep.air_date <= todayStr;
+
+    const previous = episodesState;
+    setEpisodesState((prev) => prev.map((ep) => (isTarget(ep) ? { ...ep, is_watched: true } : ep)));
+
+    const res = await markEpisodesUpToAction(item.id, seasonNum, epNum);
+    if (!res.success) {
+      setEpisodesState(previous);
+      toast.error(
+        res.error === "AUTH_REQUIRED"
+          ? res.message || "Please log in to update watch status."
+          : res.message || "Unable to update watch status."
+      );
+      return;
+    }
+    toast.success(
+      res.updated
+        ? `Marked ${res.updated} episode${res.updated === 1 ? "" : "s"} as watched.`
+        : "Everything up to that episode is already watched."
+    );
+    router.refresh();
   };
 
   const handleTrack = async () => {
@@ -777,6 +809,7 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
                   mediaId={item.id}
                   episode={ep}
                   onToggleEpisode={handleSingleEpisodeToggle}
+                  onMarkUpTo={handleMarkUpTo}
                   onUpdate={() => router.refresh()}
                   disabled={!isTracked}
                 />
@@ -831,17 +864,83 @@ function DetailEpisodeRow({
   mediaId,
   episode,
   onToggleEpisode,
+  onMarkUpTo,
   onUpdate,
   disabled = false,
 }: {
   mediaId: number;
   episode: EpisodeWatchHistory;
   onToggleEpisode?: (seasonNum: number, epNum: number, newWatched: boolean) => void;
+  onMarkUpTo?: (seasonNum: number, epNum: number) => void;
   onUpdate: () => void;
   disabled?: boolean;
 }) {
   const [isWatched, setIsWatched] = useState(episode.is_watched);
   const [isUpdating, setIsUpdating] = useState(false);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressClickRef = useRef(false);
+
+  const openMenu = (clientX: number, clientY: number) => {
+    setMenu({
+      x: Math.max(8, Math.min(window.innerWidth - 8, clientX)),
+      y: Math.max(8, clientY),
+    });
+  };
+
+  const cancelLongPress = () => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    const touch = e.touches[0];
+    if (!touch) return;
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+    cancelLongPress();
+    longPressTimerRef.current = setTimeout(() => {
+      longPressTimerRef.current = null;
+      suppressClickRef.current = true;
+      if (typeof navigator !== "undefined" && navigator.vibrate) {
+        try { navigator.vibrate(40); } catch {}
+      }
+      openMenu(touch.clientX, touch.clientY);
+    }, 500);
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    const touch = e.touches[0];
+    const start = touchStartRef.current;
+    if (!touch || !start) return;
+    if (Math.abs(touch.clientX - start.x) > 10 || Math.abs(touch.clientY - start.y) > 10) {
+      cancelLongPress();
+    }
+  };
+
+  useEffect(() => {
+    if (!menu) return;
+    const close = (e: Event) => {
+      if (menuRef.current?.contains(e.target as Node)) return;
+      setMenu(null);
+    };
+    const closeAlways = () => setMenu(null);
+    document.addEventListener("mousedown", close);
+    document.addEventListener("touchstart", close);
+    window.addEventListener("scroll", closeAlways, true);
+    window.addEventListener("resize", closeAlways);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("touchstart", close);
+      window.removeEventListener("scroll", closeAlways, true);
+      window.removeEventListener("resize", closeAlways);
+    };
+  }, [menu]);
+
+  useEffect(() => cancelLongPress, []);
 
   useEffect(() => {
     setIsWatched(episode.is_watched);
@@ -851,6 +950,10 @@ function DetailEpisodeRow({
   const isAired = episode.air_date ? episode.air_date <= today : true;
 
   const handleToggle = async () => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
     if (disabled || isUpdating) return;
     if (!isAired) {
       toast.error(
@@ -889,7 +992,17 @@ function DetailEpisodeRow({
     <div
       id={`episode-${episode.season_number}-${episode.episode_number}`}
       onClick={handleToggle}
-      className={`group relative rounded-2xl border transition-all flex items-stretch justify-between overflow-hidden ${disabled || !isAired ? "pointer-events-none select-none opacity-60" : "cursor-pointer"
+      onContextMenu={(e) => {
+        if (disabled || !isAired || !onMarkUpTo || isWatched) return;
+        e.preventDefault();
+        cancelLongPress();
+        openMenu(e.clientX, e.clientY);
+      }}
+      onTouchStart={onMarkUpTo && !disabled && isAired && !isWatched ? handleTouchStart : undefined}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={cancelLongPress}
+      onTouchCancel={cancelLongPress}
+      className={`group relative rounded-2xl border transition-all flex items-stretch justify-between overflow-hidden [-webkit-touch-callout:none] ${disabled || !isAired ? "pointer-events-none select-none opacity-60" : "cursor-pointer select-none"
         } ${isWatched
           ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/15"
           : "bg-card/90 border-border/40 hover:border-primary/40 hover:bg-card-hover text-foreground shadow-sm"
@@ -987,6 +1100,33 @@ function DetailEpisodeRow({
           )}
         </div>
       </div>
+
+      {menu &&
+        createPortal(
+          <div
+            ref={menuRef}
+            style={{ top: `${menu.y}px`, left: `${menu.x}px` }}
+            className="fixed z-[200] w-max max-w-[calc(100vw-1rem)] -translate-x-1/2 mt-2 bg-secondary border border-border shadow-2xl ring-1 ring-black/5 rounded-2xl p-1 animate-in fade-in zoom-in-95 duration-150 select-none"
+            onClick={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+          >
+            <button
+              onClick={() => {
+                setMenu(null);
+                onMarkUpTo?.(episode.season_number, episode.episode_number);
+              }}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-transparent whitespace-nowrap text-xs font-semibold text-foreground/90 [@media(hover:hover)]:hover:text-foreground [@media(hover:hover)]:hover:bg-foreground/10 [@media(hover:hover)]:hover:border-border/40 active:bg-foreground/10 transition-colors cursor-pointer outline-none [-webkit-tap-highlight-color:transparent]"
+            >
+              <CheckCheck className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" />
+              <span>Mark all up to S{episode.season_number}E{episode.episode_number} watched</span>
+            </button>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

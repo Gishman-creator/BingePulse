@@ -121,7 +121,7 @@ interface NotificationContextMenuProps {
 }
 
 const MENU_BUTTON =
-  "flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-transparent whitespace-nowrap text-xs font-semibold transition-colors cursor-pointer";
+  "flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-transparent whitespace-nowrap text-xs font-semibold transition-colors cursor-pointer outline-none focus:outline-none focus-visible:outline-none [-webkit-tap-highlight-color:transparent]";
 
 /** Right-click / long-press menu. Labels never wrap: the menu is as wide as its content. */
 export function NotificationContextMenu({
@@ -145,7 +145,7 @@ export function NotificationContextMenu({
         <>
           <button
             onClick={() => onOpen(n)}
-            className={`${MENU_BUTTON} text-foreground/90 hover:text-foreground hover:bg-foreground/10 hover:border-border/40`}
+            className={`${MENU_BUTTON} text-foreground/90 [@media(hover:hover)]:hover:text-foreground [@media(hover:hover)]:hover:bg-foreground/10 [@media(hover:hover)]:hover:border-border/40 active:bg-foreground/10`}
           >
             <ExternalLink className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" />
             <span>Open</span>
@@ -156,7 +156,7 @@ export function NotificationContextMenu({
 
       <button
         onClick={() => onToggleRead(n)}
-        className={`${MENU_BUTTON} text-foreground/90 hover:text-foreground hover:bg-foreground/10 hover:border-border/40`}
+        className={`${MENU_BUTTON} text-foreground/90 [@media(hover:hover)]:hover:text-foreground [@media(hover:hover)]:hover:bg-foreground/10 [@media(hover:hover)]:hover:border-border/40 active:bg-foreground/10`}
       >
         {n.is_read ? (
           <>
@@ -173,7 +173,7 @@ export function NotificationContextMenu({
 
       <div className="h-4 w-px bg-border/60 flex-shrink-0" />
 
-      <button onClick={() => onDelete(n)} className={`${MENU_BUTTON} text-foreground/90 hover:text-rose-500 hover:bg-rose-500/10`}>
+      <button onClick={() => onDelete(n)} className={`${MENU_BUTTON} text-foreground/90 [@media(hover:hover)]:hover:text-rose-500 [@media(hover:hover)]:hover:bg-rose-500/10 active:bg-rose-500/10`}>
         <Trash2 className="w-3.5 h-3.5 flex-shrink-0" />
         <span>Delete</span>
       </button>

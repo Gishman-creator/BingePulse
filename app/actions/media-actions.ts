@@ -237,6 +237,56 @@ export async function toggleEpisodeWatchedAction(
   }
 }
 
+/** Marks every aired episode up to and including the given one (across earlier seasons too) as watched. */
+export async function markEpisodesUpToAction(
+  mediaId: number,
+  seasonNumber: number,
+  episodeNumber: number
+) {
+  try {
+    const user = await getSessionUser();
+    if (!user) {
+      return { success: false, error: "AUTH_REQUIRED", message: "Please log in first to perform this action." };
+    }
+
+    const client = await ensureSchemaInitialized();
+    const today = new Date().toISOString().split("T")[0];
+
+    // Specials (season 0) are only included when the chosen episode is itself a special
+    const seasonFloor = seasonNumber > 0 ? 1 : 0;
+
+    const res = await client.execute({
+      sql: `UPDATE episode_watch_history
+            SET is_watched = 1
+            WHERE media_id = ?
+              AND is_watched = 0
+              AND season_number >= ?
+              AND (season_number < ? OR (season_number = ? AND episode_number <= ?))
+              AND air_date IS NOT NULL AND air_date <= ?`,
+      args: [mediaId, seasonFloor, seasonNumber, seasonNumber, episodeNumber, today],
+    });
+
+    await client.execute({
+      sql: `UPDATE user_watch_state
+            SET last_watched_season = MAX(last_watched_season, ?),
+                last_watched_episode = CASE WHEN ? >= last_watched_season THEN ? ELSE last_watched_episode END,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE media_id = ?`,
+      args: [seasonNumber, seasonNumber, episodeNumber, mediaId],
+    });
+
+    revalidatePath("/");
+    revalidatePath("/up-next");
+    revalidatePath("/tracked-series");
+    revalidatePath("/completed");
+
+    return { success: true, updated: Number(res.rowsAffected || 0) };
+  } catch (err: any) {
+    console.error("Error in markEpisodesUpToAction:", err);
+    return { success: false, message: err?.message || "You cannot perform this action right now." };
+  }
+}
+
 export async function markSeasonWatchedAction(mediaId: number, seasonNumber: number) {
   try {
     const user = await getSessionUser();

@@ -345,8 +345,7 @@ export function NotificationCenter() {
       });
       toast.success("Marked as unread");
     } else {
-      await handleMarkRead(n.id);
-      toast.success("Marked as read");
+      if (await handleMarkRead(n.id)) toast.success("Marked as read");
     }
   };
 
@@ -364,16 +363,17 @@ export function NotificationCenter() {
     toast.success("Notification deleted");
   };
 
-  const handleMarkRead = async (id: number) => {
+  const handleMarkRead = async (id: number): Promise<boolean> => {
     const res = await markNotificationReadAction(id);
     if (res && !res.success) {
       toast.error(res.message || "Please log in to manage notifications.");
-      return;
+      return false;
     }
     setNotifications((prev) => {
       const updated = prev.map((n) => (n.id === id ? { ...n, is_read: true } : n));
       return updated;
     });
+    return true;
   };
 
   const handleNotificationClick = async (n: NotificationItem) => {

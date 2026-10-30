@@ -82,7 +82,7 @@ export default async function RootLayout({
       className={`${outfit.variable} ${dmSans.variable}`}
     >
       <body className="min-h-screen bg-background text-foreground flex flex-col font-body">
-        <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false}>
+        <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false}>
           <TooltipProvider>
             <GuestBanner isGuest={!sessionUser} />
             <Header
@@ -96,12 +96,36 @@ export default async function RootLayout({
             />
             <Toaster
               position="bottom-right"
+              gutter={10}
+              containerStyle={{ bottom: 20, right: 20, left: 20 }}
               toastOptions={{
-                className: "font-body text-xs font-semibold rounded-xl bg-card border border-border/60 text-foreground shadow-lg",
+                duration: 3000,
+                className: "font-body",
                 style: {
-                  background: "hsl(var(--card))",
+                  background: "hsl(var(--card) / 0.95)",
                   color: "hsl(var(--foreground))",
                   border: "1px solid hsl(var(--border))",
+                  borderRadius: "1rem",
+                  padding: "10px 14px",
+                  fontSize: "0.75rem",
+                  fontWeight: 600,
+                  lineHeight: 1.4,
+                  maxWidth: "380px",
+                  boxShadow: "0 12px 32px -8px rgb(0 0 0 / 0.45), 0 0 0 1px rgb(0 0 0 / 0.04)",
+                  backdropFilter: "blur(12px)",
+                  WebkitBackdropFilter: "blur(12px)",
+                },
+                success: {
+                  iconTheme: { primary: "#10B981", secondary: "#ffffff" },
+                  style: { borderLeft: "3px solid #10B981" },
+                },
+                error: {
+                  duration: 4000,
+                  iconTheme: { primary: "#F43F5E", secondary: "#ffffff" },
+                  style: { borderLeft: "3px solid #F43F5E" },
+                },
+                loading: {
+                  iconTheme: { primary: "hsl(var(--primary))", secondary: "hsl(var(--border))" },
                 },
               }}
             />
