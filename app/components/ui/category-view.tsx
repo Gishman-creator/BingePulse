@@ -41,6 +41,8 @@ export interface CategorySection {
   items: MediaWithWatchState[];
   /** Show only this many rows (of the current column count) until "View All" is pressed */
   previewRows?: 1 | 2;
+  /** Keep the heading pinned under the site header while this section scrolls */
+  stickyHeading?: boolean;
   emptyMessage?: string;
 }
 
@@ -365,7 +367,13 @@ export function CategoryView({
 
     return (
       <section key={section.key} className="space-y-6">
-        <div className="flex items-end justify-between gap-4">
+        <div
+          className={`flex items-end justify-between gap-4 ${
+            section.stickyHeading
+              ? "sticky top-16 z-30 py-3 bg-background/90 backdrop-blur-xl border-b border-border/40"
+              : ""
+          }`}
+        >
           <div className="min-w-0">
             <h2 className="font-heading font-extrabold text-xl">
               {section.title}{" "}

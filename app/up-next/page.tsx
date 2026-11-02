@@ -26,6 +26,7 @@ export default async function UpNextPage() {
           description: "Shows you've started, latest watched first",
           items: watching,
           previewRows: 1,
+          stickyHeading: true,
           emptyMessage: "Mark an episode as watched and the show will appear here.",
         },
         {
@@ -34,6 +35,7 @@ export default async function UpNextPage() {
           description: "Everything else that's ready to watch",
           items: remaining,
           previewRows: 2,
+          stickyHeading: true,
           emptyMessage: "Nothing else is waiting in your queue.",
         },
       ]}
