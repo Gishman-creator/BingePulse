@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { memo, useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
 import {
@@ -164,7 +164,7 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
     panel?.scrollRef.current?.scrollTo({ top: 0 });
   }, [item.id, panel]);
 
-  const handleSingleEpisodeToggle = (seasonNum: number, epNum: number, newWatched: boolean) => {
+  const handleSingleEpisodeToggle = useCallback((seasonNum: number, epNum: number, newWatched: boolean) => {
     setEpisodesState((prev) =>
       prev.map((ep) => {
         if (ep.season_number === seasonNum && ep.episode_number === epNum) {
@@ -173,7 +173,7 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
         return ep;
       })
     );
-  };
+  }, []);
 
   const handleMarkUpTo = async (seasonNum: number, epNum: number) => {
     const todayStr = new Date().toISOString().split("T")[0];
@@ -204,6 +204,11 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
     );
     router.refresh();
   };
+
+  const markUpToRef = useRef(handleMarkUpTo);
+  markUpToRef.current = handleMarkUpTo;
+  const stableMarkUpTo = useCallback((seasonNum: number, epNum: number) => markUpToRef.current(seasonNum, epNum), []);
+  const refreshPage = useCallback(() => router.refresh(), [router]);
 
   const handleTrack = async () => {
     if (isTracking) return;
@@ -340,22 +345,177 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
   const currentSeasonEpisodes = episodesBySeason[activeSeason] || [];
 
   // ── Season switching: tabs, swipe, horizontal scroll ──
-  const [slideDir, setSlideDir] = useState<"next" | "prev">("next");
+  // The episode list of the selected season is shown in a "stage" together with its neighbours. While you swipe, the
+  // lists follow your finger; on release (or when a tab is tapped) they glide the rest of the way, and the new season
+  // becomes the selected one when they arrive.
+  const SEASON_GAP = 28; // px of space between two seasons' episode lists while they slide
+  const [stage, setStage] = useState<{
+    width: number;
+    minHeight: number;
+    neighbors: { season: number; side: -1 | 1 }[];
+  } | null>(null);
+  const [settlingTo, setSettlingTo] = useState<number | null>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const neighborEls = useRef<Record<string, HTMLDivElement | null>>({});
+  const stageWidth = useRef(0);
+  const stageBusy = useRef(false);
+  const pendingSettle = useRef<{ side: -1 | 0 | 1; target: number | null; ms: number } | null>(null);
+  const activeSeasonRef = useRef(activeSeason);
+  activeSeasonRef.current = activeSeason;
+  const seasonNumbersRef = useRef(seasonNumbers);
+  seasonNumbersRef.current = seasonNumbers;
+
+  const placePillRef = useRef<(season: number, ms: number) => void>(() => {});
+
+  const applyStageOffset = useCallback((offset: number, ms: number) => {
+    const step = stageWidth.current + SEASON_GAP;
+    const transition = ms ? `transform ${ms}ms cubic-bezier(0.22, 1, 0.36, 1)` : "none";
+    const place = (el: HTMLElement | null | undefined, x: number) => {
+      if (!el) return;
+      el.style.transition = transition;
+      el.style.transform = `translate3d(${x}px, 0, 0)`;
+    };
+    place(gridRef.current, offset);
+    for (const [side, el] of Object.entries(neighborEls.current)) place(el, Number(side) * step + offset);
+  }, []);
+
+  const beginStage = useCallback((neighbors: { season: number; side: -1 | 1 }[]) => {
+    if (stageBusy.current) return false;
+    const width = stageRef.current?.clientWidth ?? 0;
+    if (!width) return false;
+    stageWidth.current = width;
+    stageBusy.current = true;
+    setStage({ width, minHeight: gridRef.current?.offsetHeight ?? 0, neighbors });
+    return true;
+  }, []);
+
+  /** Glide to rest: side +1 = next season, -1 = previous season, 0 = stay on the current one */
+  const settleStage = useCallback(
+    (side: -1 | 0 | 1, target: number | null, ms: number) => {
+      setSettlingTo(target);
+      if (target === null) placePillRef.current(activeSeasonRef.current, ms);
+      applyStageOffset(-side * (stageWidth.current + SEASON_GAP), ms);
+      window.setTimeout(() => {
+        if (gridRef.current) {
+          gridRef.current.style.transition = "";
+          gridRef.current.style.transform = "";
+        }
+        if (target !== null) setActiveSeason(target);
+        setSettlingTo(null);
+        setStage(null);
+        stageBusy.current = false;
+      }, ms + 40);
+    },
+    [applyStageOffset]
+  );
+
+  // Keep the neighbouring seasons mounted (off screen) once the page has settled. Building them in the middle of a
+  // swipe is what makes the first swipe stutter.
+  const [warm, setWarm] = useState(false);
+  const [restWidth, setRestWidth] = useState(0);
+  useEffect(() => {
+    setWarm(false);
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    const wake = () => setWarm(true);
+    if (w.requestIdleCallback) {
+      const id = w.requestIdleCallback(wake, { timeout: 900 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const id = window.setTimeout(wake, 500);
+    return () => window.clearTimeout(id);
+  }, [activeSeason]);
+  useLayoutEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const measure = () => setRestWidth(el.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [seasonNumbers.length]);
+
+  // A neighbour that mounts in the middle of a drag must start where the finger already is, not at rest
+  const dragOffset = useRef(0);
+  useLayoutEffect(() => {
+    if (stage) applyStageOffset(dragOffset.current, 0);
+  }, [stage, applyStageOffset]);
+
+  // Once the neighbouring list is mounted at its starting position, start the glide
+  useLayoutEffect(() => {
+    const pending = pendingSettle.current;
+    if (!stage || !pending) return;
+    pendingSettle.current = null;
+    gridRef.current?.getBoundingClientRect(); // make sure the start position is painted first
+    settleStage(pending.side, pending.target, pending.ms);
+  }, [stage, settleStage]);
+
+  const changeSeason = useCallback(
+    (next: number) => {
+      const current = activeSeasonRef.current;
+      if (next === current || !seasonNumbersRef.current.includes(next)) return;
+      const side = next > current ? 1 : -1;
+      if (beginStage([{ season: next, side }])) pendingSettle.current = { side, target: next, ms: 700 };
+    },
+    [beginStage]
+  );
   const goToSeason = useCallback(
     (delta: number) => {
-      const idx = seasonNumbers.indexOf(activeSeason);
-      const next = seasonNumbers[idx + delta];
+      const idx = seasonNumbersRef.current.indexOf(activeSeasonRef.current);
+      const next = seasonNumbersRef.current[idx + delta];
       if (idx === -1 || next === undefined) return;
-      setSlideDir(delta > 0 ? "next" : "prev");
-      setActiveSeason(next);
+      changeSeason(next);
     },
-    [seasonNumbers, activeSeason]
+    [changeSeason]
   );
   const goToSeasonRef = useRef(goToSeason);
   goToSeasonRef.current = goToSeason;
 
   const episodesSectionRef = useRef<HTMLElement>(null);
-  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  // The highlighted pill behind the selected season tab glides to the new tab, and follows the finger while swiping
+  const pillRef = useRef<HTMLSpanElement>(null);
+  const placePill = useCallback((season: number, ms: number) => {
+    const pill = pillRef.current;
+    const tab = document.getElementById(`season-tab-${season}`);
+    if (!pill || !tab) return;
+    const ease = `${ms}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+    pill.style.transition = ms ? `transform ${ease}, width ${ease}` : "none";
+    pill.style.width = `${tab.offsetWidth}px`;
+    pill.style.transform = `translateX(${tab.offsetLeft}px)`;
+  }, []);
+  placePillRef.current = placePill;
+  const shownSeason = settlingTo ?? activeSeason;
+  const watchedSignature = seasonNumbers
+    .map((n) => (episodesBySeason[n] || []).filter((e) => e.is_watched).length)
+    .join(",");
+  const pillPlaced = useRef(false);
+  useLayoutEffect(() => {
+    placePill(shownSeason, pillPlaced.current ? 520 : 0);
+    pillPlaced.current = true;
+  }, [shownSeason, watchedSignature, placePill]);
+
+  // Tab sizes can change after the first paint (fonts loading, the screen being resized): keep the pill on its tab
+  const shownSeasonRef = useRef(shownSeason);
+  shownSeasonRef.current = shownSeason;
+  useEffect(() => {
+    const bar = pillRef.current?.parentElement;
+    if (!bar) return;
+    const sync = () => {
+      if (!stageBusy.current) placePill(shownSeasonRef.current, 0);
+    };
+    const observer = new ResizeObserver(sync);
+    observer.observe(bar);
+    bar.querySelectorAll("button").forEach((b) => observer.observe(b));
+    const frame = requestAnimationFrame(sync);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [placePill, seasonNumbers.length]);
 
   const seasonTabsMounted = useRef(false);
   useEffect(() => {
@@ -365,11 +525,11 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
       seasonTabsMounted.current = true;
       return;
     }
-    const tab = document.getElementById(`season-tab-${activeSeason}`);
+    const tab = document.getElementById(`season-tab-${shownSeason}`);
     const bar = tab?.parentElement;
     if (!tab || !bar) return;
     bar.scrollTo({ left: tab.offsetLeft - (bar.clientWidth - tab.offsetWidth) / 2, behavior: "smooth" });
-  }, [activeSeason]);
+  }, [shownSeason]);
 
   useEffect(() => {
     // Sideways wheel / trackpad scrolling over the episode list moves between seasons
@@ -394,29 +554,124 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
     return () => el.removeEventListener("wheel", onWheel);
   }, [seasonNumbers.length]);
 
+  // Swiping left / right over the episodes: the lists follow the finger, then settle on release
+  useEffect(() => {
+    const el = episodesSectionRef.current;
+    if (!el) return;
+    const g = { mode: "idle" as "idle" | "undecided" | "drag" | "ignore", x0: 0, y0: 0, x: 0, lastX: 0, lastT: 0, v: 0 };
+    const adjacent = () => {
+      const list = seasonNumbersRef.current;
+      const idx = list.indexOf(activeSeasonRef.current);
+      return { prev: idx > 0 ? list[idx - 1] : null, next: idx >= 0 && idx < list.length - 1 ? list[idx + 1] : null };
+    };
+    const onStart = (e: TouchEvent) => {
+      const t = e.touches[0];
+      if (!t || stageBusy.current || (e.target as Element).closest("[data-no-swipe]")) {
+        g.mode = "ignore";
+        return;
+      }
+      g.mode = "undecided";
+      g.x0 = t.clientX;
+      g.y0 = t.clientY;
+      g.lastX = t.clientX;
+      g.lastT = performance.now();
+      g.v = 0;
+    };
+    const onMove = (e: TouchEvent) => {
+      const t = e.touches[0];
+      if (!t || g.mode === "idle" || g.mode === "ignore") return;
+      if (g.mode === "undecided") {
+        const dx = t.clientX - g.x0;
+        const dy = t.clientY - g.y0;
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < 6) return;
+        const { prev, next } = adjacent();
+        const neighbors: { season: number; side: -1 | 1 }[] = [];
+        if (prev !== null) neighbors.push({ season: prev, side: -1 });
+        if (next !== null) neighbors.push({ season: next, side: 1 });
+        if (Math.abs(dx) > Math.abs(dy) * 1.2 && neighbors.length > 0 && beginStage(neighbors)) {
+          g.mode = "drag";
+          g.x0 = t.clientX; // start from zero so the lists do not jump
+          dragOffset.current = 0;
+        } else {
+          g.mode = "ignore";
+          return;
+        }
+      }
+      if (e.cancelable) e.preventDefault();
+      const { prev, next } = adjacent();
+      let x = t.clientX - g.x0;
+      if ((x > 0 && prev === null) || (x < 0 && next === null)) x *= 0.25; // nothing there: resist
+      g.x = x;
+      dragOffset.current = x;
+      const now = performance.now();
+      g.v = 0.7 * g.v + 0.3 * ((t.clientX - g.lastX) / Math.max(1, now - g.lastT));
+      g.lastX = t.clientX;
+      g.lastT = now;
+      applyStageOffset(x, 0);
+      // Slide the tab highlight between the two tabs in step with the swipe
+      const pill = pillRef.current;
+      const from = document.getElementById(`season-tab-${activeSeasonRef.current}`);
+      const toSeason = x < 0 ? next : prev;
+      const to = toSeason !== null ? document.getElementById(`season-tab-${toSeason}`) : null;
+      if (pill && from) {
+        const progress = Math.min(1, Math.abs(x) / (stageWidth.current + SEASON_GAP));
+        const left = to ? from.offsetLeft + (to.offsetLeft - from.offsetLeft) * progress : from.offsetLeft;
+        const width = to ? from.offsetWidth + (to.offsetWidth - from.offsetWidth) * progress : from.offsetWidth;
+        pill.style.transition = "none";
+        pill.style.width = `${width}px`;
+        pill.style.transform = `translateX(${left}px)`;
+      }
+    };
+    const onEnd = () => {
+      if (g.mode !== "drag") {
+        g.mode = "idle";
+        return;
+      }
+      g.mode = "idle";
+      dragOffset.current = 0;
+      const { prev, next } = adjacent();
+      const width = stageWidth.current;
+      const far = width * 0.25;
+      let side: -1 | 0 | 1 = 0;
+      if ((g.x < -far || (g.v < -0.45 && g.x < -20)) && next !== null) side = 1;
+      else if ((g.x > far || (g.v > 0.45 && g.x > 20)) && prev !== null) side = -1;
+      // Finish at roughly the speed of the swipe
+      const remaining = side === 0 ? Math.abs(g.x) : width + SEASON_GAP - Math.abs(g.x);
+      const ms = Math.round(Math.min(700, Math.max(260, remaining / Math.max(Math.abs(g.v), 0.45))));
+      settleStage(side, side === 1 ? next : side === -1 ? prev : null, ms);
+    };
+    el.addEventListener("touchstart", onStart, { passive: true });
+    el.addEventListener("touchmove", onMove, { passive: false });
+    el.addEventListener("touchend", onEnd);
+    el.addEventListener("touchcancel", onEnd);
+    return () => {
+      el.removeEventListener("touchstart", onStart);
+      el.removeEventListener("touchmove", onMove);
+      el.removeEventListener("touchend", onEnd);
+      el.removeEventListener("touchcancel", onEnd);
+    };
+  }, [seasonNumbers.length, beginStage, applyStageOffset, settleStage]);
+
   // ── Season summary (year, dates, runtime + TMDb score / synopsis) ──
-  const [seasonInfo, setSeasonInfo] = useState<TmdbSeasonInfo | null>(null);
-  const seasonInfoCache = useRef(new Map<string, TmdbSeasonInfo | null>());
+  // Loaded for the selected season and the ones next to it, so a neighbour can slide in with its details already there.
+  const [seasonInfos, setSeasonInfos] = useState<Record<number, TmdbSeasonInfo | null>>({});
+  const seasonInfoRequested = useRef(new Set<string>());
   useEffect(() => {
     if (item.media_type !== "tv" || seasonNumbers.length === 0) return;
-    const key = `${item.tmdb_id}:${activeSeason}`;
-    if (seasonInfoCache.current.has(key)) {
-      setSeasonInfo(seasonInfoCache.current.get(key) ?? null);
-      return;
+    const idx = seasonNumbers.indexOf(activeSeason);
+    const wanted = [activeSeason, seasonNumbers[idx - 1], seasonNumbers[idx + 1]].filter(
+      (n): n is number => typeof n === "number"
+    );
+    for (const sn of wanted) {
+      const key = `${item.tmdb_id}:${sn}`;
+      if (seasonInfoRequested.current.has(key)) continue;
+      seasonInfoRequested.current.add(key);
+      fetch(`/api/season-info?tmdb=${item.tmdb_id}&season=${sn}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((info: TmdbSeasonInfo | null) => setSeasonInfos((prev) => ({ ...prev, [sn]: info })))
+        .catch(() => {});
     }
-    setSeasonInfo(null);
-    let cancelled = false;
-    fetch(`/api/season-info?tmdb=${item.tmdb_id}&season=${activeSeason}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((info: TmdbSeasonInfo | null) => {
-        seasonInfoCache.current.set(key, info);
-        if (!cancelled) setSeasonInfo(info);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [item.tmdb_id, item.media_type, activeSeason, seasonNumbers.length]);
+  }, [item.tmdb_id, item.media_type, activeSeason, seasonNumbers]);
 
   // Find the latest/last episode marked as watched in the CURRENT ACTIVE SEASON ONLY
   // Do NOT show if season has 0 watched episodes or if the entire season is already fully watched
@@ -521,6 +776,15 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
   const metaYear = getReleaseYear(item) || (item.next_release_date ? formatShortDate(item.next_release_date) : null);
   const stickyTop = embedded ? "top-0" : "top-16";
   const pad = "px-4 sm:px-6 lg:px-4";
+
+  const seasonIdx = seasonNumbers.indexOf(activeSeason);
+  const adjacentNeighbors: { season: number; side: -1 | 1 }[] = [];
+  if (seasonIdx > 0) adjacentNeighbors.push({ season: seasonNumbers[seasonIdx - 1], side: -1 });
+  if (seasonIdx >= 0 && seasonIdx < seasonNumbers.length - 1) {
+    adjacentNeighbors.push({ season: seasonNumbers[seasonIdx + 1], side: 1 });
+  }
+  const renderNeighbors = stage ? stage.neighbors : warm && restWidth > 0 ? adjacentNeighbors : [];
+  const neighborWidth = stage?.width ?? restWidth;
 
   const markSeasonWatched = async () => {
     if (isMarkingSeason) return;
@@ -774,21 +1038,7 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
           <section
             id="season-episode-tracker"
             ref={episodesSectionRef}
-            className="space-y-4 pt-5 sm:pt-8"
-            onTouchStart={(e) => {
-              const t = e.touches[0];
-              swipeStartRef.current =
-                t && !(e.target as Element).closest("[data-no-swipe]") ? { x: t.clientX, y: t.clientY } : null;
-            }}
-            onTouchEnd={(e) => {
-              const start = swipeStartRef.current;
-              const t = e.changedTouches[0];
-              swipeStartRef.current = null;
-              if (!start || !t) return;
-              const dx = t.clientX - start.x;
-              const dy = t.clientY - start.y;
-              if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.6) goToSeason(dx < 0 ? 1 : -1);
-            }}
+            className="space-y-4 pt-10 sm:pt-14"
           >
             <div className="flex items-end justify-between gap-3">
               <div>
@@ -804,7 +1054,12 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
               className={`sticky ${stickyTop} z-30 -mx-4 sm:-mx-6 lg:-mx-4 px-4 sm:px-6 lg:px-4 py-2.5 bg-background/95 border-b border-border/40`}
             >
               <div className="flex items-center gap-3">
-              <div data-no-swipe className="flex-1 min-w-0 flex items-center gap-2 overflow-x-auto custom-scrollbar pb-0.5">
+              <div data-no-swipe className="relative flex-1 min-w-0 flex items-center gap-2 overflow-x-auto custom-scrollbar pb-0.5">
+                <span
+                  ref={pillRef}
+                  aria-hidden="true"
+                  className="absolute left-0 top-0 h-9 rounded-full bg-primary shadow-md shadow-primary/25 pointer-events-none"
+                />
                 {seasonNumbers.map((sNum) => {
                   const seasonEps = episodesBySeason[sNum];
                   const watchedCount = seasonEps.filter((e) => e.is_watched).length;
@@ -814,14 +1069,11 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
                     <button
                       key={sNum}
                       id={`season-tab-${sNum}`}
-                      onClick={() => {
-                        setSlideDir(sNum > activeSeason ? "next" : "prev");
-                        setActiveSeason(sNum);
-                      }}
-                      className={`h-9 px-4 rounded-full text-xs font-semibold flex items-center gap-2 flex-shrink-0 transition-all cursor-pointer ${
-                        activeSeason === sNum
-                          ? "bg-primary text-primary-foreground shadow-md shadow-primary/25"
-                          : "bg-foreground/[0.06] border border-border/50 text-muted-foreground hover:text-foreground hover:bg-card-hover"
+                      onClick={() => changeSeason(sNum)}
+                      className={`relative z-10 h-9 px-4 rounded-full text-xs font-semibold flex items-center gap-2 flex-shrink-0 border transition-colors duration-500 cursor-pointer ${
+                        shownSeason === sNum
+                          ? "bg-transparent border-transparent text-primary-foreground"
+                          : "bg-foreground/[0.06] border-border/50 text-muted-foreground hover:text-foreground hover:bg-card-hover"
                       }`}
                     >
                       <span>{sNum === 0 ? "Specials" : `Season ${sNum}`}</span>
@@ -878,30 +1130,64 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
               </div>
             </div>
 
-            <SeasonSummary
-              seasonNumber={activeSeason}
-              episodes={currentSeasonEpisodes}
-              runtime={item.runtime}
-              info={seasonInfo}
-            />
-
+            {/* Season details + episode list: the selected season plus its neighbours while sliding between seasons */}
             <div
-              key={activeSeason}
-              className={`grid grid-cols-[repeat(auto-fill,minmax(min(100%,22rem),1fr))] gap-3 animate-in fade-in duration-300 ${
-                slideDir === "next" ? "slide-in-from-right-6" : "slide-in-from-left-6"
-              }`}
+              ref={stageRef}
+              className="relative"
+              style={{ overflowX: "clip", touchAction: "pan-y", minHeight: stage ? stage.minHeight : undefined }}
             >
-              {currentSeasonEpisodes.map((ep) => (
-                <DetailEpisodeRow
-                  key={`${item.id}-${ep.season_number}-${ep.episode_number}`}
-                  mediaId={item.id}
-                  episode={ep}
-                  onToggleEpisode={handleSingleEpisodeToggle}
-                  onMarkUpTo={handleMarkUpTo}
-                  onUpdate={() => router.refresh()}
-                  disabled={!isTracked}
-                />
+              {renderNeighbors.map((n) => (
+                <div
+                  key={`neighbor-${n.season}-${n.side}`}
+                  ref={(el) => {
+                    neighborEls.current[String(n.side)] = el;
+                  }}
+                  aria-hidden="true"
+                  className="absolute inset-x-0 top-0 pointer-events-none select-none will-change-transform"
+                  style={{ transform: `translate3d(${n.side * (neighborWidth + SEASON_GAP)}px, 0, 0)` }}
+                >
+                  <SeasonSummary
+                    seasonNumber={n.season}
+                    episodes={episodesBySeason[n.season] || []}
+                    runtime={item.runtime}
+                    info={seasonInfos[n.season] ?? null}
+                  />
+                  <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,22rem),1fr))] gap-3">
+                    {(episodesBySeason[n.season] || []).map((ep) => (
+                      <DetailEpisodeRow
+                        key={`neighbor-${item.id}-${ep.season_number}-${ep.episode_number}`}
+                        mediaId={item.id}
+                        episode={ep}
+                        onToggleEpisode={handleSingleEpisodeToggle}
+                        onMarkUpTo={stableMarkUpTo}
+                        onUpdate={refreshPage}
+                        disabled
+                      />
+                    ))}
+                  </div>
+                </div>
               ))}
+              <div key={activeSeason} ref={gridRef} className="will-change-transform">
+                <SeasonSummary
+                  seasonNumber={activeSeason}
+                  episodes={currentSeasonEpisodes}
+                  runtime={item.runtime}
+                  info={seasonInfos[activeSeason] ?? null}
+                />
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,22rem),1fr))] gap-3">
+                  {currentSeasonEpisodes.map((ep) => (
+                    <DetailEpisodeRow
+                      key={`${item.id}-${ep.season_number}-${ep.episode_number}`}
+                      mediaId={item.id}
+                      episode={ep}
+                      onToggleEpisode={handleSingleEpisodeToggle}
+                      onMarkUpTo={stableMarkUpTo}
+                      onUpdate={refreshPage}
+                      disabled={!isTracked}
+                    />
+                  ))}
+                </div>
+              </div>
             </div>
           </section>
         )}
@@ -1227,7 +1513,7 @@ function RatingsRow({ item }: { item: MediaWithWatchState }) {
                 );
 }
 
-function DetailEpisodeRow({
+function DetailEpisodeRowBase({
   mediaId,
   episode,
   onToggleEpisode,
@@ -1397,7 +1683,6 @@ function DetailEpisodeRow({
             src={episode.still_path}
             alt={episode.name || `Episode ${episode.episode_number}`}
             loading="lazy"
-            decoding="async"
             className="w-full h-full object-cover"
           />
         </div>
@@ -1506,3 +1791,6 @@ function DetailEpisodeRow({
     </div>
   );
 }
+
+// Re-renders only when its own episode (or the handlers, which are stable) change
+const DetailEpisodeRow = memo(DetailEpisodeRowBase);
