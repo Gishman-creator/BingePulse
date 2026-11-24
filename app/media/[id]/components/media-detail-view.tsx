@@ -570,7 +570,7 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
       <section className="relative isolate">
         {/* Blurred backdrop that melts into the page background */}
         <div
-          className={`absolute inset-x-0 top-0 h-[26rem] -z-10 overflow-hidden ${
+          className={`absolute inset-x-0 top-0 h-[calc(26rem+2px)] -z-10 overflow-hidden ${
             embedded ? "" : "rounded-3xl"
           }`}
         >
@@ -580,10 +580,13 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
             alt=""
             aria-hidden="true"
             decoding="async"
-            className="w-full h-full object-cover object-top scale-105 opacity-70"
+            className="w-full h-full object-cover object-top scale-105 opacity-100 dark:opacity-70"
           />
-          <div className="absolute inset-0 bg-gradient-to-b from-background/10 via-background/55 to-background" />
-          <div className="absolute inset-0 bg-gradient-to-r from-background/60 via-transparent to-background/20" />
+          {/* Light mode keeps the cover vivid; dark mode dims it more */}
+          <div className="absolute inset-0 bg-gradient-to-b from-transparent via-background/10 to-background/30 dark:from-background/10 dark:via-background/55 dark:to-background" />
+          <div className="absolute inset-0 bg-gradient-to-r from-background/45 via-transparent to-background/5 dark:from-background/60 dark:to-background/20" />
+          {/* Strong fade into the page at the bottom. It also reaches past the edge so no seam line is left. */}
+          <div className="absolute inset-x-0 bottom-0 h-56 bg-gradient-to-t from-background from-15% via-background/85 to-transparent" />
         </div>
 
         {/* Top bar: close / back + type badge */}

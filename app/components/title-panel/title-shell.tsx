@@ -415,9 +415,9 @@ export function TitleShell({
           data-title-sheet
           data-open={open ? "true" : "false"}
           className={`group/sheet ${open ? "flex" : "hidden"} flex-col bg-background
-            max-lg:fixed max-lg:inset-0 max-lg:z-[46] max-lg:rounded-t-3xl max-lg:border max-lg:border-b-0 max-lg:border-border/60 max-lg:shadow-[0_-12px_40px_-8px_rgb(0_0_0/0.5)]
+            max-lg:fixed max-lg:inset-0 max-lg:z-[46] max-lg:rounded-t-3xl max-lg:shadow-[0_-12px_40px_-8px_rgb(0_0_0/0.5)]
             max-lg:translate-y-full max-lg:will-change-transform
-            max-lg:data-[snap=full]:rounded-none max-lg:data-[snap=full]:border-0 max-lg:data-[snap=full]:shadow-none
+            max-lg:data-[snap=full]:rounded-none max-lg:data-[snap=full]:shadow-none
             lg:order-2 lg:sticky lg:top-[4.75rem] lg:self-start lg:flex-1 lg:min-w-0 lg:h-[calc(100dvh-5.5rem)]
             lg:mr-4 lg:ml-2 lg:overflow-hidden lg:rounded-3xl lg:border lg:border-border/60 lg:shadow-[0_30px_80px_-20px_rgb(0_0_0/0.65),0_0_0_1px_rgb(255_255_255/0.04)]`}
         >
