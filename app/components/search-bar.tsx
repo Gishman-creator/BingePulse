@@ -11,7 +11,8 @@ import {
   TooltipContent,
   TooltipProvider,
 } from "@/app/components/ui/tooltip";
-import { formatShortDate, getMediaLink } from "@/lib/date-utils";
+import { getMediaLink } from "@/lib/date-utils";
+import { useOpenTitle } from "@/app/components/title-panel/use-open-title";
 import { toast } from "react-hot-toast";
 
 interface SearchBarProps {
@@ -21,30 +22,45 @@ interface SearchBarProps {
 
 export function SearchBar({ large = false, className = "" }: SearchBarProps) {
   const router = useRouter();
+  const openTitle = useOpenTitle();
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<TmdbSearchResult[]>([]);
   const [loading, setLoading] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
   const [addedIds, setAddedIds] = useState<Set<number>>(new Set());
   const [addingId, setAddingId] = useState<number | null>(null);
+  const [activeIndex, setActiveIndex] = useState(0);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  // The query the current results belong to, so Enter can tell stale results from fresh ones
+  const resultsForRef = useRef("");
+
+  const fetchResults = async (q: string): Promise<TmdbSearchResult[]> => {
+    const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
+    if (!res.ok) throw new Error(`Search failed (${res.status})`);
+    return (await res.json()) || [];
+  };
 
   useEffect(() => {
     const timer = setTimeout(async () => {
-      if (query.trim().length >= 2) {
+      const q = query.trim();
+      if (q.length >= 2) {
         setLoading(true);
         try {
-          const res = await fetch(`/api/search?q=${encodeURIComponent(query.trim())}`);
-          if (!res.ok) throw new Error(`Search failed (${res.status})`);
-          setResults((await res.json()) || []);
+          const found = await fetchResults(q);
+          resultsForRef.current = q;
+          setResults(found);
+          setActiveIndex(0);
         } catch (err) {
           console.error("Search error:", err);
+          resultsForRef.current = q;
           setResults([]);
         } finally {
           setLoading(false);
           setIsOpen(true);
         }
       } else {
+        resultsForRef.current = "";
         setResults([]);
         setIsOpen(false);
       }
@@ -62,6 +78,55 @@ export function SearchBar({ large = false, className = "" }: SearchBarProps) {
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
+
+  const selectResult = (item: TmdbSearchResult) => {
+    openTitle(getMediaLink(item));
+    setIsOpen(false);
+    inputRef.current?.blur();
+  };
+
+  const handleKeyDown = async (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Escape") {
+      setIsOpen(false);
+      return;
+    }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if (results.length === 0) return;
+      e.preventDefault();
+      setIsOpen(true);
+      setActiveIndex((i) =>
+        e.key === "ArrowDown" ? Math.min(results.length - 1, i + 1) : Math.max(0, i - 1)
+      );
+      return;
+    }
+    if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+
+    const q = query.trim();
+    if (q.length < 2) return;
+
+    // Results are current: open the highlighted one (the first, unless the arrow keys moved it)
+    if (resultsForRef.current === q && results.length > 0) {
+      selectResult(results[Math.min(activeIndex, results.length - 1)]);
+      return;
+    }
+
+    // Enter was pressed before the debounced search finished: search now, then open the first match
+    setLoading(true);
+    try {
+      const found = await fetchResults(q);
+      resultsForRef.current = q;
+      setResults(found);
+      setActiveIndex(0);
+      if (found.length > 0) selectResult(found[0]);
+      else setIsOpen(true);
+    } catch (err) {
+      console.error("Search error:", err);
+      setIsOpen(true);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleAdd = async (item: TmdbSearchResult) => {
     setAddingId(item.id);
@@ -82,7 +147,10 @@ export function SearchBar({ large = false, className = "" }: SearchBarProps) {
       <div className="relative">
         <Search className={`absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground ${large ? "w-5 h-5" : "w-4 h-4"}`} />
         <input
+          ref={inputRef}
           type="text"
+          enterKeyHint="go"
+          onKeyDown={handleKeyDown}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onFocus={() => query.trim().length >= 2 && setIsOpen(true)}
@@ -117,15 +185,15 @@ export function SearchBar({ large = false, className = "" }: SearchBarProps) {
                 No matching media titles found. Try another search query!
               </div>
             ) : (
-              results.map((item) => {
+              results.map((item, index) => {
                 return (
                   <div
                     key={`${item.media_type}-${item.id}`}
-                    onClick={() => {
-                      router.push(getMediaLink(item));
-                      setIsOpen(false);
-                    }}
-                    className="hover:bg-card-hover/80 transition-colors flex items-stretch gap-3 group overflow-hidden h-20 cursor-pointer"
+                    onClick={() => selectResult(item)}
+                    onMouseEnter={() => setActiveIndex(index)}
+                    className={`hover:bg-card-hover/80 transition-colors flex items-stretch gap-3 group overflow-hidden h-20 cursor-pointer ${
+                      index === activeIndex ? "bg-card-hover/80" : ""
+                    }`}
                   >
                     <div className="relative w-14 flex-shrink-0 bg-muted overflow-hidden">
                       {item.poster_path ? (

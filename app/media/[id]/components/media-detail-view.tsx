@@ -1,8 +1,7 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
-import Link from "next/link";
 import { createPortal } from "react-dom";
 import {
   Calendar,
@@ -19,8 +18,13 @@ import {
   Plus,
   LibraryBig,
   Loader2,
+  X,
+  Tv,
+  Clapperboard,
+  Star,
 } from "lucide-react";
 import { MediaWithWatchState, EpisodeWatchHistory } from "@/lib/types";
+import type { TmdbSeasonInfo } from "@/lib/tmdb";
 import { normalizeAnimeSeasons } from "@/lib/tmdb";
 import {
   toggleMovieWatchedAction,
@@ -35,6 +39,7 @@ import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from "@/app/
 import { formatShortDate, getReleaseYear, slugify } from "@/lib/date-utils";
 import { ConfirmDialog } from "@/app/components/ui/confirm-dialog";
 import { toast } from "react-hot-toast";
+import { useTitlePanel } from "@/app/components/title-panel/title-panel-context";
 
 function TruncatedTooltip({
   content,
@@ -104,8 +109,44 @@ interface MediaDetailViewProps {
   isTracked?: boolean;
 }
 
-export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps) {
+type LiveRatings = Partial<
+  Pick<
+    MediaWithWatchState,
+    | "imdb_rating"
+    | "tomatoes_rating"
+    | "popcorn_rating"
+    | "tmdb_rating"
+    | "anime_rating"
+    | "metacritic_rating"
+    | "certification"
+    | "age_rating"
+  >
+>;
+
+export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDetailViewProps) {
   const router = useRouter();
+
+  // The page shows what is saved in the database straight away. Fresh ratings are fetched in the background
+  // and swapped in only if something actually changed.
+  const [live, setLive] = useState<{ id: number; values: LiveRatings } | null>(null);
+  useEffect(() => {
+    if (!isTracked) return;
+    const controller = new AbortController();
+    fetch(`/api/title-refresh?id=${savedItem.id}`, { signal: controller.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { changed?: boolean; values?: LiveRatings } | null) => {
+        if (data?.changed && data.values) setLive({ id: savedItem.id, values: data.values });
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [savedItem.id, isTracked]);
+  const item = useMemo(
+    () => (live && live.id === savedItem.id ? { ...savedItem, ...live.values } : savedItem),
+    [savedItem, live]
+  );
+  // Non-null when shown in the side panel / bottom sheet instead of as a full page
+  const panel = useTitlePanel();
+  const embedded = panel !== null;
   const [isMovieWatched, setIsMovieWatched] = useState(
     item.watch_state?.is_movie_watched || false
   );
@@ -118,6 +159,10 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
   useEffect(() => {
     setEpisodesState(item.episodes || []);
   }, [item.episodes]);
+
+  useEffect(() => {
+    panel?.scrollRef.current?.scrollTo({ top: 0 });
+  }, [item.id, panel]);
 
   const handleSingleEpisodeToggle = (seasonNum: number, epNum: number, newWatched: boolean) => {
     setEpisodesState((prev) =>
@@ -171,7 +216,10 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
     }
     if (res.success && res.id) {
       toast.success(`Tracked "${item.title}"!`);
-      router.push(`/media/${item.media_type}-${slugify(item.title)}-${res.id}`);
+      const href = `/media/${item.media_type}-${slugify(item.title)}-${res.id}`;
+      // Inside the panel the URL is swapped in place; as a full page it is a normal navigation
+      if (embedded) router.replace(href);
+      else router.push(href);
       router.refresh();
     } else {
       toast.error(res.message || "Failed to track title.");
@@ -239,8 +287,14 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
       toast.success(`Removed "${item.title}" from library.`);
       setShowDeleteConfirm(false);
       setIsDeleting(false);
-      router.push("/");
-      router.refresh();
+      if (panel) {
+        // Close the panel (back to the page underneath), then refresh its data
+        panel.close();
+        window.setTimeout(() => router.refresh(), 450);
+      } else {
+        router.push("/");
+        router.refresh();
+      }
     } else {
       toast.error(res.message || "Failed to remove title from library.");
       setIsDeleting(false);
@@ -285,6 +339,85 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
 
   const currentSeasonEpisodes = episodesBySeason[activeSeason] || [];
 
+  // ── Season switching: tabs, swipe, horizontal scroll ──
+  const [slideDir, setSlideDir] = useState<"next" | "prev">("next");
+  const goToSeason = useCallback(
+    (delta: number) => {
+      const idx = seasonNumbers.indexOf(activeSeason);
+      const next = seasonNumbers[idx + delta];
+      if (idx === -1 || next === undefined) return;
+      setSlideDir(delta > 0 ? "next" : "prev");
+      setActiveSeason(next);
+    },
+    [seasonNumbers, activeSeason]
+  );
+  const goToSeasonRef = useRef(goToSeason);
+  goToSeasonRef.current = goToSeason;
+
+  const episodesSectionRef = useRef<HTMLElement>(null);
+  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  const seasonTabsMounted = useRef(false);
+  useEffect(() => {
+    // Keep the selected season's tab visible in the tab bar. Only the tab bar itself scrolls, sideways:
+    // scrollIntoView would also scroll the whole page / sheet vertically.
+    if (!seasonTabsMounted.current) {
+      seasonTabsMounted.current = true;
+      return;
+    }
+    const tab = document.getElementById(`season-tab-${activeSeason}`);
+    const bar = tab?.parentElement;
+    if (!tab || !bar) return;
+    bar.scrollTo({ left: tab.offsetLeft - (bar.clientWidth - tab.offsetWidth) / 2, behavior: "smooth" });
+  }, [activeSeason]);
+
+  useEffect(() => {
+    // Sideways wheel / trackpad scrolling over the episode list moves between seasons
+    const el = episodesSectionRef.current;
+    if (!el) return;
+    let accumulated = 0;
+    let lockedUntil = 0;
+    const onWheel = (e: WheelEvent) => {
+      if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) * 1.2) return;
+      if ((e.target as Element | null)?.closest("[data-no-swipe]")) return;
+      e.preventDefault(); // also stops the browser's swipe-to-go-back
+      const now = Date.now();
+      if (now < lockedUntil) return;
+      accumulated += e.deltaX;
+      if (Math.abs(accumulated) >= 80) {
+        goToSeasonRef.current(accumulated > 0 ? 1 : -1);
+        accumulated = 0;
+        lockedUntil = now + 450;
+      }
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [seasonNumbers.length]);
+
+  // ── Season summary (year, dates, runtime + TMDb score / synopsis) ──
+  const [seasonInfo, setSeasonInfo] = useState<TmdbSeasonInfo | null>(null);
+  const seasonInfoCache = useRef(new Map<string, TmdbSeasonInfo | null>());
+  useEffect(() => {
+    if (item.media_type !== "tv" || seasonNumbers.length === 0) return;
+    const key = `${item.tmdb_id}:${activeSeason}`;
+    if (seasonInfoCache.current.has(key)) {
+      setSeasonInfo(seasonInfoCache.current.get(key) ?? null);
+      return;
+    }
+    setSeasonInfo(null);
+    let cancelled = false;
+    fetch(`/api/season-info?tmdb=${item.tmdb_id}&season=${activeSeason}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((info: TmdbSeasonInfo | null) => {
+        seasonInfoCache.current.set(key, info);
+        if (!cancelled) setSeasonInfo(info);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [item.tmdb_id, item.media_type, activeSeason, seasonNumbers.length]);
+
   // Find the latest/last episode marked as watched in the CURRENT ACTIVE SEASON ONLY
   // Do NOT show if season has 0 watched episodes or if the entire season is already fully watched
   const lastWatchedEpisode = item.media_type === "tv"
@@ -315,23 +448,23 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
 
     if (el) {
       const rect = el.getBoundingClientRect();
-      const windowHeight = window.innerHeight;
-      // In view if within visible viewport frame
-      const isInView = rect.top >= 60 && rect.bottom <= windowHeight - 40;
+      // Visible frame: the panel's scroll area, or the window (below the sticky site header) for a full page
+      const frame = panel?.scrollRef.current?.getBoundingClientRect();
+      const frameTop = (frame ? frame.top : 0) + (embedded ? 56 : 120);
+      const frameBottom = (frame ? frame.bottom : window.innerHeight) - 40;
+      const isInView = rect.top >= frameTop && rect.bottom <= frameBottom;
 
+      // Return the previous state object when nothing changed so scrolling never re-renders the whole page
       if (isInView) {
         setFloatingState((prev) => (prev.visible ? { ...prev, visible: false } : prev));
       } else {
-        if (rect.top < 60) {
-          setFloatingState({ visible: true, direction: "up" });
-        } else {
-          setFloatingState({ visible: true, direction: "down" });
-        }
+        const direction = rect.top < frameTop ? "up" : "down";
+        setFloatingState((prev) => (prev.visible && prev.direction === direction ? prev : { visible: true, direction }));
       }
     } else {
-      setFloatingState({ visible: false, direction: "down" });
+      setFloatingState((prev) => (!prev.visible && prev.direction === "down" ? prev : { visible: false, direction: "down" }));
     }
-  }, [lastWatchedEpisode]);
+  }, [lastWatchedEpisode, panel, embedded]);
 
   useEffect(() => {
     if (item.media_type !== "tv" || !lastWatchedEpisode) {
@@ -343,16 +476,27 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
     const frameId = requestAnimationFrame(checkLastWatchedVisibility);
     const timer = setTimeout(checkLastWatchedVisibility, 50);
 
-    window.addEventListener("scroll", checkLastWatchedVisibility, { passive: true });
-    window.addEventListener("resize", checkLastWatchedVisibility);
+    // Measure at most once per animation frame (reading layout on every raw scroll event causes jank)
+    let pending = 0;
+    const onScroll = () => {
+      if (pending) return;
+      pending = requestAnimationFrame(() => {
+        pending = 0;
+        checkLastWatchedVisibility();
+      });
+    };
+    const scrollTarget: HTMLElement | Window = panel?.scrollRef.current ?? window;
+    scrollTarget.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
 
     return () => {
       cancelAnimationFrame(frameId);
+      cancelAnimationFrame(pending);
       clearTimeout(timer);
-      window.removeEventListener("scroll", checkLastWatchedVisibility);
-      window.removeEventListener("resize", checkLastWatchedVisibility);
+      scrollTarget.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
     };
-  }, [item.media_type, lastWatchedEpisode, checkLastWatchedVisibility]);
+  }, [item.media_type, lastWatchedEpisode, checkLastWatchedVisibility, panel]);
 
   const handleScrollToLastWatched = () => {
     if (!lastWatchedEpisode) return;
@@ -371,159 +515,540 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
   const watchedEps = item.watched_episodes_count || 0;
   const progressPercent = totalEps > 0 ? Math.round((watchedEps / totalEps) * 100) : 0;
 
+  const genreList = item.genres
+    ? item.genres.split(",").map((g) => g.trim()).filter(Boolean)
+    : [];
+  const metaYear = getReleaseYear(item) || (item.next_release_date ? formatShortDate(item.next_release_date) : null);
+  const stickyTop = embedded ? "top-0" : "top-16";
+  const pad = "px-4 sm:px-6 lg:px-4";
+
+  const markSeasonWatched = async () => {
+    if (isMarkingSeason) return;
+    setIsMarkingSeason(true);
+    // Optimistic update
+    const today = new Date().toISOString().split("T")[0];
+    setEpisodesState((prev) =>
+      prev.map((ep) => {
+        if (ep.season_number === activeSeason) {
+          const isAired = ep.air_date ? ep.air_date <= today : true;
+          if (isAired) return { ...ep, is_watched: true };
+        }
+        return ep;
+      })
+    );
+    const res = await markSeasonWatchedAction(item.id, activeSeason);
+    setIsMarkingSeason(false);
+    if (res.error === "AUTH_REQUIRED") {
+      toast.error(res.message || "Please log in to update watch status.");
+      return;
+    }
+    if (!res.success) {
+      toast.error(res.message || "Unable to update season watch status.");
+      return;
+    }
+    if (res.message) {
+      if (res.warning) toast(res.message, { icon: "⚠️" });
+      else toast.success(res.message);
+    }
+    router.refresh();
+  };
+
   return (
-    <div className="space-y-8">
-      {/* Backdrop Hero & Header */}
-      <div className="relative rounded-3xl overflow-hidden bg-card border border-border/60 shadow-md">
-        {/* Backdrop Image */}
-        <div className="relative h-64 sm:h-80 w-full overflow-hidden bg-muted">
+    <div className="relative pb-12">
+      {/* ───────────── Hero ───────────── */}
+      <section className="relative isolate">
+        {/* Blurred backdrop that melts into the page background */}
+        <div
+          className={`absolute inset-x-0 top-0 h-[26rem] -z-10 overflow-hidden ${
+            embedded ? "" : "rounded-3xl"
+          }`}
+        >
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src={item.backdrop_path || item.poster_path || ""}
-            alt={item.title}
-            className="w-full h-full object-cover object-top"
+            alt=""
+            aria-hidden="true"
+            decoding="async"
+            className="w-full h-full object-cover object-top scale-105 opacity-70"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-card via-card/30 to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-b from-background/10 via-background/55 to-background" />
+          <div className="absolute inset-0 bg-gradient-to-r from-background/60 via-transparent to-background/20" />
+        </div>
 
-          {/* Top-Left: Back Button */}
-          <div className="absolute top-4 left-4 z-20">
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  onClick={() => {
-                    if (typeof window !== "undefined" && window.history.length > 1) {
-                      router.back();
-                    } else {
-                      router.push("/");
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 sm:px-3.5 rounded-xl text-xs font-semibold bg-black/60 hover:bg-black/80 backdrop-blur-md border border-white/10 text-white hover:text-white transition-all shadow-lg cursor-pointer"
-                >
-                  <ArrowLeft className="w-4 h-4" />
-                  <span>Back</span>
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">Go back</TooltipContent>
-            </Tooltip>
-          </div>
-
-          {/* Top-Right: Actions */}
-          <div className="absolute top-4 right-4 z-20 flex items-center gap-2.5">
-            {!isTracked ? (
+        {/* Top bar: close / back + type badge */}
+        <div className={`${pad} pt-4 flex items-center justify-between gap-3`}>
+          <Tooltip>
+            <TooltipTrigger asChild>
               <button
-                onClick={handleTrack}
-                disabled={isTracking}
-                className="px-3 py-2 sm:px-4 rounded-xl text-xs font-semibold bg-primary hover:bg-primary/90 text-primary-foreground transition-all flex items-center gap-1.5 shadow-lg border border-primary/20 cursor-pointer disabled:opacity-60"
-                title="Track Title"
+                onClick={() => {
+                  if (embedded) {
+                    panel?.close();
+                  } else if (typeof window !== "undefined" && window.history.length > 1) {
+                    router.back();
+                  } else {
+                    router.push("/");
+                  }
+                }}
+                aria-label={embedded ? "Close title" : "Go back"}
+                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-full text-xs font-semibold bg-black/60 hover:bg-black/75 border border-white/10 text-white transition-all shadow-lg cursor-pointer"
               >
-                {isTracking ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Plus className="w-4 h-4" />
-                )}
-                <span className="hidden sm:inline">{isTracking ? "Tracking..." : "Track Title"}</span>
+                {embedded ? <X className="w-4 h-4" /> : <ArrowLeft className="w-4 h-4" />}
+                <span>{embedded ? "Close" : "Back"}</span>
               </button>
-            ) : (
-              <>
-                {item.media_type === "movie" && !isMovieUnreleased && (
+            </TooltipTrigger>
+            <TooltipContent side="bottom">{embedded ? "Close (Esc)" : "Go back"}</TooltipContent>
+          </Tooltip>
+
+          <div className="flex items-center gap-2">
+            <div className="inline-flex items-center gap-1.5 h-9 px-3 rounded-full text-xs font-semibold bg-black/60 border border-white/10 text-white shadow-lg">
+              {item.media_type === "movie" ? (
+                <Clapperboard className="w-3.5 h-3.5 text-amber-400" />
+              ) : (
+                <Tv className="w-3.5 h-3.5 text-indigo-300" />
+              )}
+              {item.media_type === "movie" ? "Movie" : "TV Series"}
+            </div>
+            {isTracked && (
+              <Tooltip>
+                <TooltipTrigger asChild>
                   <button
-                    onClick={handleToggleMovie}
-                    className={`px-3 py-2 sm:px-4 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all shadow-md bg-black/60 hover:bg-black/85 border backdrop-blur-md cursor-pointer ${
-                      isMovieWatched
-                        ? "border-emerald-500/30 text-emerald-400"
-                        : "border-white/10 text-white"
-                    }`}
-                    title={isMovieWatched ? "Movie Watched" : "Mark Movie Watched"}
+                    onClick={handleDeleteClick}
+                    aria-label="Remove title"
+                    className="inline-flex items-center gap-1.5 h-9 px-3 rounded-full text-xs font-semibold bg-black/60 hover:bg-destructive hover:border-destructive border border-white/10 text-white shadow-lg transition-all cursor-pointer"
                   >
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span className="hidden sm:inline">
-                      {isMovieWatched ? "Movie Watched" : "Mark Movie Watched"}
-                    </span>
+                    <Trash2 className="w-4 h-4" />
+                    <span className="hidden sm:inline">Remove</span>
                   </button>
-                )}
-
-                {item.media_type === "tv" && (
-                  <div className="text-xs font-semibold text-white flex items-center gap-1.5 bg-black/60 backdrop-blur-md px-3.5 py-2 rounded-xl border border-white/10">
-                    <LibraryBig className="w-4 h-4 text-primary" />
-                    <span>
-                      <strong className="text-white">{watchedEps}</strong> /{" "}
-                      <strong className="text-white">{totalEps}</strong> eps ({progressPercent}%)
-                    </span>
-                  </div>
-                )}
-
-                <button
-                  onClick={handleDeleteClick}
-                  className="px-3 py-2 sm:px-4 rounded-xl text-xs font-semibold bg-black/60 border border-white/10 hover:bg-destructive hover:border-destructive text-white transition-all flex items-center gap-1.5 backdrop-blur-md shadow-lg cursor-pointer"
-                  title="Remove Title"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  <span className="hidden sm:inline">Remove Title</span>
-                </button>
-              </>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">Remove from library</TooltipContent>
+              </Tooltip>
             )}
           </div>
         </div>
 
-        {/* Content Container (Lowered cover image so its top is always visible: mt-4 on mobile, sm:-mt-6 on desktop) */}
-        <div className="relative z-10 p-6 sm:p-8 mt-4 sm:-mt-6 flex flex-col sm:flex-row gap-6 sm:items-end justify-between">
-          {/* Left: Poster + Info */}
-          <div className="flex flex-col sm:flex-row gap-6 sm:items-end flex-1 min-w-0">
-            {/* Portrait Poster Image */}
-            <div className="w-36 sm:w-48 aspect-[2/3] rounded-2xl overflow-hidden shadow-2xl border-2 border-border/80 bg-muted flex-shrink-0">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={item.poster_path || item.backdrop_path || ""}
-                alt={item.title}
-                className="w-full h-full object-cover"
-              />
-            </div>
+        {/* Poster + headline info */}
+        <div className={`${pad} pt-10 sm:pt-16 flex flex-col sm:flex-row gap-6 sm:gap-8 sm:items-end`}>
+          <div className="w-36 sm:w-52 flex-shrink-0 aspect-[2/3] rounded-2xl overflow-hidden bg-muted shadow-2xl shadow-black/50 ring-1 ring-white/15">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={item.poster_path || item.backdrop_path || ""}
+              alt={item.title}
+              className="w-full h-full object-cover"
+            />
+          </div>
 
-            {/* Title & Metadata Under Title */}
-            <div className="space-y-3 flex-1 min-w-0">
-              <h1 className="font-heading font-black text-2xl sm:text-4xl leading-tight">
-                {item.title}
-              </h1>
-
-              {/* Line 1: Metadata Row (Release Year • Runtime • Genres • Certification) */}
-              <div className="flex items-center gap-2.5 sm:gap-3 flex-wrap text-xs sm:text-sm font-medium text-muted-foreground">
-                {getReleaseYear(item) ? (
-                  <span className="text-foreground/90 font-semibold">
-                    {getReleaseYear(item)}
-                  </span>
-                ) : item.next_release_date ? (
-                  <span className="text-foreground/90 font-semibold">
-                    {formatShortDate(item.next_release_date)}
-                  </span>
-                ) : null}
-
+          <div className="flex-1 min-w-0 space-y-4">
+            <div className="space-y-2">
+              <div className="flex items-center gap-2 flex-wrap text-xs font-semibold">
+                {metaYear && <span className="text-foreground">{metaYear}</span>}
                 {item.runtime && (
-                  <span className="text-foreground/90">
-                    {item.runtime}
+                  <>
+                    <span className="text-muted-foreground/50">•</span>
+                    <span className="text-foreground/90">{item.runtime}</span>
+                  </>
+                )}
+                {(item.certification || item.age_rating) && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-foreground/10 text-[10px] font-bold text-foreground/90">
+                    {item.certification || item.age_rating}
                   </span>
                 )}
-
-                {item.genres && (
-                  <span className="text-foreground/90">
-                    {item.genres}
-                  </span>
-                )}
-
                 {isMovieUnreleased && (
                   <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/10 border border-amber-500/20 text-amber-400">
                     Unreleased
                   </span>
                 )}
-
                 {process.env.NEXT_PUBLIC_SHOW_TMDB_ID === "true" && (
-                  <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-primary/10 text-primary border border-primary/20">
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-primary/10 text-primary">
                     TMDb {item.tmdb_id}
                   </span>
                 )}
               </div>
 
-              {/* Line 2: Ratings Row (Below Genres, Site Logo on Left, No enclosing badge) */}
-              {(() => {
+              <h1 className="font-heading font-black text-3xl sm:text-5xl leading-[1.05] tracking-tight text-balance">
+                {item.title}
+              </h1>
+            </div>
+
+            {genreList.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {genreList.map((genre) => (
+                  <span
+                    key={genre}
+                    className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-foreground/[0.06] border border-border/60 text-foreground/80"
+                  >
+                    {genre}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <RatingsRow item={item} />
+
+            {/* Actions */}
+            <div className="flex items-center gap-2.5 flex-wrap pt-1">
+              {!isTracked ? (
+                <button
+                  onClick={handleTrack}
+                  disabled={isTracking}
+                  className="h-11 px-5 rounded-xl text-sm font-bold bg-primary hover:bg-primary/90 text-primary-foreground transition-all flex items-center gap-2 shadow-lg shadow-primary/25 cursor-pointer disabled:opacity-60"
+                >
+                  {isTracking ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                  {isTracking ? "Tracking..." : "Track Title"}
+                </button>
+              ) : (
+                <>
+                  {item.media_type === "movie" && !isMovieUnreleased && (
+                    <button
+                      onClick={handleToggleMovie}
+                      className={`h-11 px-5 rounded-xl text-sm font-bold flex items-center gap-2 transition-all cursor-pointer ${
+                        isMovieWatched
+                          ? "bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/25"
+                          : "bg-primary hover:bg-primary/90 text-primary-foreground shadow-lg shadow-primary/25"
+                      }`}
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      {isMovieWatched ? "Watched" : "Mark as Watched"}
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ───────────── Body ───────────── */}
+      <div className={`${pad} mt-8 space-y-6`}>
+        {/* Synopsis */}
+        <section>
+          <h2 className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground mb-2">
+            Synopsis
+          </h2>
+          <p className="text-sm sm:text-[15px] text-foreground/90 leading-relaxed">
+            {item.overview || "No detailed synopsis available for this title."}
+          </p>
+        </section>
+
+        {/* TV progress */}
+        {isTracked && item.media_type === "tv" && totalEps > 0 && (
+          <section>
+            <div className="flex items-end justify-between gap-4 mb-3">
+              <div>
+                <h2 className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">
+                  Your progress
+                </h2>
+                <p className="font-heading font-extrabold text-2xl mt-1">
+                  {watchedEps}
+                  <span className="text-muted-foreground font-bold text-base"> / {totalEps} episodes</span>
+                </p>
+              </div>
+              <span className="font-heading font-black text-3xl text-primary tabular-nums">
+                {progressPercent}%
+              </span>
+            </div>
+            <div className="w-full h-2.5 rounded-full bg-muted/20 overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-primary to-indigo-400 rounded-full transition-all duration-500"
+                style={{ width: `${progressPercent}%` }}
+              />
+            </div>
+          </section>
+        )}
+
+        {/* Episodes */}
+        {item.media_type === "tv" && seasonNumbers.length > 0 && (
+          <section
+            id="season-episode-tracker"
+            ref={episodesSectionRef}
+            className="space-y-4"
+            onTouchStart={(e) => {
+              const t = e.touches[0];
+              swipeStartRef.current =
+                t && !(e.target as Element).closest("[data-no-swipe]") ? { x: t.clientX, y: t.clientY } : null;
+            }}
+            onTouchEnd={(e) => {
+              const start = swipeStartRef.current;
+              const t = e.changedTouches[0];
+              swipeStartRef.current = null;
+              if (!start || !t) return;
+              const dx = t.clientX - start.x;
+              const dy = t.clientY - start.y;
+              if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.6) goToSeason(dx < 0 ? 1 : -1);
+            }}
+          >
+            <div className="flex items-end justify-between gap-3">
+              <div>
+                <h2 className="font-heading font-extrabold text-xl sm:text-2xl">Episodes</h2>
+                <p className="text-xs text-muted-foreground">
+                  {isTracked ? "Tap an episode to mark it watched" : "Track this title to start marking episodes"}
+                </p>
+              </div>
+            </div>
+
+            {/* Season tabs (stay in view while scrolling the list) */}
+            <div
+              className={`sticky ${stickyTop} z-30 -mx-4 sm:-mx-6 lg:-mx-4 px-4 sm:px-6 lg:px-4 py-2.5 bg-background/95 border-b border-border/40`}
+            >
+              <div className="flex items-center gap-3">
+              <div data-no-swipe className="flex-1 min-w-0 flex items-center gap-2 overflow-x-auto custom-scrollbar pb-0.5">
+                {seasonNumbers.map((sNum) => {
+                  const seasonEps = episodesBySeason[sNum];
+                  const watchedCount = seasonEps.filter((e) => e.is_watched).length;
+                  const isFullyWatched = watchedCount === seasonEps.length;
+
+                  return (
+                    <button
+                      key={sNum}
+                      id={`season-tab-${sNum}`}
+                      onClick={() => {
+                        setSlideDir(sNum > activeSeason ? "next" : "prev");
+                        setActiveSeason(sNum);
+                      }}
+                      className={`h-9 px-4 rounded-full text-xs font-semibold flex items-center gap-2 flex-shrink-0 transition-all cursor-pointer ${
+                        activeSeason === sNum
+                          ? "bg-primary text-primary-foreground shadow-md shadow-primary/25"
+                          : "bg-foreground/[0.06] border border-border/50 text-muted-foreground hover:text-foreground hover:bg-card-hover"
+                      }`}
+                    >
+                      <span>{sNum === 0 ? "Specials" : `Season ${sNum}`}</span>
+                      {isFullyWatched ? (
+                        <CheckCheck className="w-3.5 h-3.5 text-emerald-400" />
+                      ) : (
+                        <span className="text-[10px] opacity-80">
+                          {watchedCount}/{seasonEps.length}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Mark the selected season watched: an icon on small screens, a full button from sm up */}
+              {isTracked &&
+                currentSeasonEpisodes.length > 0 &&
+                (currentSeasonEpisodes.every((e) => e.is_watched) ? (
+                  <span
+                    title={`${activeSeason === 0 ? "Specials" : `Season ${activeSeason}`} watched`}
+                    className="inline-flex items-center justify-center gap-1.5 h-9 w-9 sm:w-auto sm:px-3.5 rounded-full text-xs font-bold text-emerald-400 bg-emerald-500/10 flex-shrink-0"
+                  >
+                    <CheckCheck className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                    <span className="hidden sm:inline">
+                      {activeSeason === 0 ? "Specials" : `Season ${activeSeason}`} watched
+                    </span>
+                  </span>
+                ) : (
+                  <button
+                    onClick={markSeasonWatched}
+                    disabled={isMarkingSeason}
+                    aria-label={activeSeason === 0 ? "Mark specials watched" : `Mark Season ${activeSeason} watched`}
+                    title={activeSeason === 0 ? "Mark specials watched" : `Mark Season ${activeSeason} watched`}
+                    className="inline-flex items-center justify-center gap-1.5 h-9 w-9 sm:w-auto sm:px-3.5 rounded-full text-xs font-bold text-primary-foreground bg-primary hover:bg-primary/90 shadow-md shadow-primary/25 transition-colors disabled:opacity-60 cursor-pointer flex-shrink-0"
+                  >
+                    {isMarkingSeason ? (
+                      <Loader2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 animate-spin" />
+                    ) : (
+                      <CheckCheck className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                    )}
+                    <span className="hidden sm:inline">
+                      {isMarkingSeason
+                        ? "Marking..."
+                        : activeSeason === 0
+                          ? "Mark specials watched"
+                          : `Mark Season ${activeSeason} watched`}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <SeasonSummary
+              seasonNumber={activeSeason}
+              episodes={currentSeasonEpisodes}
+              runtime={item.runtime}
+              info={seasonInfo}
+            />
+
+            <div
+              key={activeSeason}
+              className={`grid grid-cols-[repeat(auto-fill,minmax(min(100%,22rem),1fr))] gap-3 animate-in fade-in duration-300 ${
+                slideDir === "next" ? "slide-in-from-right-6" : "slide-in-from-left-6"
+              }`}
+            >
+              {currentSeasonEpisodes.map((ep) => (
+                <DetailEpisodeRow
+                  key={`${item.id}-${ep.season_number}-${ep.episode_number}`}
+                  mediaId={item.id}
+                  episode={ep}
+                  onToggleEpisode={handleSingleEpisodeToggle}
+                  onMarkUpTo={handleMarkUpTo}
+                  onUpdate={() => router.refresh()}
+                  disabled={!isTracked}
+                />
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Floating shortcut back to the last watched episode (sticks to the bottom of the scroll area) */}
+        {item.media_type === "tv" && lastWatchedEpisode && floatingState.visible && (
+          <div className="sticky bottom-5 z-30 h-0 pointer-events-none">
+            <div className="absolute bottom-0 right-0 pointer-events-auto animate-in fade-in zoom-in-95 duration-200">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    onClick={handleScrollToLastWatched}
+                    className="inline-flex items-center gap-2 px-3.5 py-2.5 sm:px-4 sm:py-3 rounded-full bg-primary hover:bg-primary/90 text-primary-foreground font-semibold text-xs shadow-2xl shadow-primary/30 border border-primary/30 active:scale-95 transition-transform cursor-pointer"
+                    aria-label={`Scroll to last watched episode S${lastWatchedEpisode.season_number}E${lastWatchedEpisode.episode_number}`}
+                  >
+                    {floatingState.direction === "up" ? (
+                      <ArrowUp className="w-4 h-4" />
+                    ) : (
+                      <ArrowDown className="w-4 h-4" />
+                    )}
+                    <span className="hidden sm:inline">
+                      Last Watched (S{lastWatchedEpisode.season_number}E{lastWatchedEpisode.episode_number})
+                    </span>
+                    <span className="sm:hidden">
+                      S{lastWatchedEpisode.season_number}E{lastWatchedEpisode.episode_number}
+                    </span>
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="left">
+                  Scroll to last watched episode (S{lastWatchedEpisode.season_number}E{lastWatchedEpisode.episode_number})
+                </TooltipContent>
+              </Tooltip>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <ConfirmDialog
+        isOpen={showDeleteConfirm}
+        onClose={() => !isDeleting && setShowDeleteConfirm(false)}
+        onConfirm={handleConfirmDelete}
+        isLoading={isDeleting}
+        title="Remove Tracked Title"
+        message={`Are you sure you want to remove "${item.title}" from your library? All watch history data for this show will be permanently deleted.`}
+      />
+    </div>
+  );
+}
+
+function parseRuntimeMinutes(runtime: string | null | undefined): number | null {
+  if (!runtime) return null;
+  const h = /(\d+)\s*h/.exec(runtime);
+  const m = /(\d+)\s*m/.exec(runtime);
+  const total = (h ? Number(h[1]) * 60 : 0) + (m ? Number(m[1]) : 0);
+  return total > 0 ? total : null;
+}
+
+function formatDuration(totalMinutes: number): string {
+  const h = Math.floor(totalMinutes / 60);
+  const m = totalMinutes % 60;
+  return h > 0 ? (m > 0 ? `${h}h ${m}m` : `${h}h`) : `${m}m`;
+}
+
+function SeasonSummary({
+  seasonNumber,
+  episodes,
+  runtime,
+  info,
+}: {
+  seasonNumber: number;
+  episodes: EpisodeWatchHistory[];
+  runtime: string | null | undefined;
+  info: TmdbSeasonInfo | null;
+}) {
+  const today = new Date().toISOString().split("T")[0];
+  const dates = episodes.map((e) => e.air_date).filter((d): d is string => Boolean(d)).sort();
+  const first = dates[0] ?? null;
+  const last = dates[dates.length - 1] ?? null;
+  const airedCount = episodes.filter((e) => !e.air_date || e.air_date <= today).length;
+  const watchedCount = episodes.filter((e) => e.is_watched).length;
+  const upcoming = dates.find((d) => d > today) ?? null;
+  const perEpisode = parseRuntimeMinutes(runtime);
+  const firstYear = first?.slice(0, 4);
+  const lastYear = last?.slice(0, 4);
+  const years = firstYear ? (lastYear && lastYear !== firstYear ? `${firstYear} – ${lastYear}` : firstYear) : null;
+
+  // The TMDb score only belongs to this season when TMDb splits seasons the same way we do
+  const infoMatches = Boolean(info && Math.abs(info.episode_count - episodes.length) <= 2);
+  const score = infoMatches ? info?.vote_average ?? null : null;
+  const synopsis = infoMatches ? info?.overview ?? null : null;
+  const customName =
+    infoMatches && info?.name && !/^season\s+\d+$/i.test(info.name) && !/^specials$/i.test(info.name)
+      ? info.name
+      : null;
+
+  const status = upcoming
+    ? { label: "Next episode", value: formatShortDate(upcoming), tone: "text-amber-400" }
+    : airedCount === episodes.length && last
+      ? { label: "Finished", value: formatShortDate(last), tone: "text-emerald-400" }
+      : null;
+
+  const total = episodes.length;
+  const complete = total > 0 && watchedCount === total;
+
+  const facts: { icon: React.ReactNode; text: string; tone?: string }[] = [
+    { icon: <Tv className="w-3.5 h-3.5" />, text: `${total} episode${total === 1 ? "" : "s"}` },
+  ];
+  facts.push({
+    icon: <CheckCheck className="w-3.5 h-3.5" />,
+    text: `${watchedCount}/${total} watched`,
+    tone: complete ? "text-emerald-400" : undefined,
+  });
+  if (perEpisode) facts.push({ icon: <Clock className="w-3.5 h-3.5" />, text: formatDuration(perEpisode * total) });
+  if (first) facts.push({ icon: <Calendar className="w-3.5 h-3.5" />, text: `Premiered ${formatShortDate(first)}` });
+  if (status) facts.push({ icon: <Calendar className="w-3.5 h-3.5" />, text: `${status.label} ${status.value}`, tone: status.tone });
+
+  return (
+    <div className="space-y-5 pt-3 pb-6 sm:pb-8">
+      <div className="space-y-1.5">
+        <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-primary">
+          {seasonNumber === 0 ? "Specials" : `Season ${seasonNumber}`}
+          {years && <span className="text-muted-foreground"> · {years}</span>}
+        </p>
+        <h3 className="font-heading font-extrabold text-2xl sm:text-[1.7rem] leading-tight tracking-tight">
+          {customName ?? (seasonNumber === 0 ? "Specials" : `Season ${seasonNumber}`)}
+        </h3>
+      </div>
+
+      {score ? (
+        <div className="flex items-center gap-4" title={info?.vote_count ? `${info.vote_count.toLocaleString()} votes on TMDb` : undefined}>
+          <div className="flex items-baseline gap-1">
+            <Star className="w-5 h-5 text-amber-400 fill-amber-400 self-center" />
+            <span className="font-heading font-black text-4xl leading-none tabular-nums">{score.toFixed(1)}</span>
+            <span className="text-sm font-semibold text-muted-foreground">/10</span>
+          </div>
+          <div className="flex-1 max-w-[14rem] space-y-1.5">
+            <p className="text-[11px] font-semibold text-muted-foreground">
+              TMDb{info?.vote_count ? ` · ${info.vote_count.toLocaleString()} votes` : ""}
+            </p>
+            <div className="h-1.5 rounded-full bg-foreground/10 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-amber-500 to-amber-300"
+                style={{ width: `${Math.min(100, Math.max(0, score * 10))}%` }}
+              />
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {synopsis && <p className="text-sm text-foreground/75 leading-relaxed line-clamp-4">{synopsis}</p>}
+
+      <ul className="flex flex-wrap gap-x-5 gap-y-2 text-xs font-semibold text-muted-foreground">
+        {facts.map((f) => (
+          <li key={f.text} className={`inline-flex items-center gap-1.5 ${f.tone ?? ""}`}>
+            {f.icon}
+            {f.text}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function RatingsRow({ item }: { item: MediaWithWatchState }) {
                 const isAnime = Boolean(
                   item.genres &&
                   (item.genres.toLowerCase().includes("anime") || item.genres.toLowerCase().includes("animation"))
@@ -683,181 +1208,6 @@ export function MediaDetailView({ item, isTracked = true }: MediaDetailViewProps
                     </div>
                   </TooltipProvider>
                 );
-              })()}
-
-              <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed pt-1 max-w-2xl">
-                {item.overview || "No detailed synopsis available for this title."}
-              </p>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* TV Series Season & Episode Tracker Section */}
-      {item.media_type === "tv" && seasonNumbers.length > 0 && (
-        <div id="season-episode-tracker" className="bg-card border border-border/60 rounded-3xl p-6 sm:p-8 space-y-6 shadow-md">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-border/40">
-            <div>
-              <h2 className="font-heading font-extrabold text-xl">Season & Episode Schedule</h2>
-              <p className="text-xs text-muted-foreground">
-                Track your episode watch state and air dates
-              </p>
-            </div>
-
-            {/* Progress Bar */}
-            <div className="w-full sm:w-64 space-y-1">
-              <div className="flex justify-between text-xs font-bold">
-                <span className="text-muted-foreground">Overall Progress</span>
-                <span className="text-primary">{progressPercent}%</span>
-              </div>
-              <div className="w-full h-2 rounded-full bg-muted overflow-hidden">
-                <div
-                  className="h-full bg-gradient-to-r from-primary to-indigo-400 rounded-full transition-all duration-500"
-                  style={{ width: `${progressPercent}%` }}
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Season Tabs */}
-          <div className="flex items-center gap-2 overflow-x-auto custom-scrollbar pb-2">
-            {seasonNumbers.map((sNum) => {
-              const seasonEps = episodesBySeason[sNum];
-              const watchedCount = seasonEps.filter((e) => e.is_watched).length;
-              const isFullyWatched = watchedCount === seasonEps.length;
-
-              return (
-                <button
-                  key={sNum}
-                  onClick={() => setActiveSeason(sNum)}
-                  className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 flex-shrink-0 transition-all ${activeSeason === sNum
-                    ? "bg-primary text-primary-foreground shadow-md shadow-primary/20"
-                    : "bg-muted/30 border border-border/40 text-muted-foreground hover:text-foreground hover:bg-card-hover"
-                    }`}
-                >
-                  <span>Season {sNum}</span>
-                  {isFullyWatched ? (
-                    <CheckCheck className="w-3.5 h-3.5 text-emerald-400" />
-                  ) : (
-                    <span className="text-[10px] opacity-80">
-                      ({watchedCount}/{seasonEps.length})
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Season Episode List */}
-          <div className="space-y-3 pt-2">
-            <div className="flex items-center justify-between pb-2">
-              <span className="text-xs font-bold text-muted-foreground uppercase tracking-wider">
-                Season {activeSeason} Episodes ({currentSeasonEpisodes.length})
-              </span>
-              {isTracked && (
-                <button
-                  onClick={async () => {
-                    if (isMarkingSeason) return;
-                    setIsMarkingSeason(true);
-                    // Optimistic update
-                    const todayStr = new Date().toISOString().split("T")[0];
-                    setEpisodesState((prev) =>
-                      prev.map((ep) => {
-                        if (ep.season_number === activeSeason) {
-                          const isAired = ep.air_date ? ep.air_date <= todayStr : true;
-                          if (isAired) return { ...ep, is_watched: true };
-                        }
-                        return ep;
-                      })
-                    );
-                    const res = await markSeasonWatchedAction(item.id, activeSeason);
-                    setIsMarkingSeason(false);
-                    if (res.error === "AUTH_REQUIRED") {
-                      toast.error(res.message || "Please log in to update watch status.");
-                      return;
-                    }
-                    if (!res.success) {
-                      toast.error(res.message || "Unable to update season watch status.");
-                      return;
-                    }
-                    if (res.message) {
-                      if (res.warning) toast(res.message, { icon: "⚠️" });
-                      else toast.success(res.message);
-                    }
-                    router.refresh();
-                  }}
-                  disabled={isMarkingSeason}
-                  className="text-xs font-semibold text-primary hover:text-primary/80 flex items-center gap-1.5 bg-transparent p-0 border-0 transition-colors disabled:opacity-50 cursor-pointer"
-                >
-                  {isMarkingSeason ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
-                  ) : (
-                    <CheckCheck className="w-3.5 h-3.5" />
-                  )}
-                  <span>
-                    {isMarkingSeason ? "Marking..." : `Mark Season ${activeSeason}`}
-                    <span className="hidden sm:inline"> Watched</span>
-                  </span>
-                </button>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {currentSeasonEpisodes.map((ep) => (
-                <DetailEpisodeRow
-                  key={`${item.id}-${ep.season_number}-${ep.episode_number}`}
-                  mediaId={item.id}
-                  episode={ep}
-                  onToggleEpisode={handleSingleEpisodeToggle}
-                  onMarkUpTo={handleMarkUpTo}
-                  onUpdate={() => router.refresh()}
-                  disabled={!isTracked}
-                />
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-      <ConfirmDialog
-        isOpen={showDeleteConfirm}
-        onClose={() => !isDeleting && setShowDeleteConfirm(false)}
-        onConfirm={handleConfirmDelete}
-        isLoading={isDeleting}
-        title="Remove Tracked Title"
-        message={`Are you sure you want to remove "${item.title}" from your library? All watch history data for this show will be permanently deleted.`}
-      />
-
-      {/* Floating Scroll to Last Watched Episode Button */}
-      {item.media_type === "tv" && lastWatchedEpisode && floatingState.visible && (
-        <div className="fixed bottom-6 right-6 z-50 animate-in fade-in zoom-in-95 duration-200">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                onClick={handleScrollToLastWatched}
-                className="inline-flex items-center gap-2 px-3.5 py-2.5 sm:px-4 sm:py-3 rounded-full bg-primary hover:bg-primary/90 text-primary-foreground font-semibold text-xs shadow-2xl shadow-primary/30 border border-primary/30 hover:scale-105 active:scale-95 transition-all cursor-pointer group backdrop-blur-md"
-                aria-label={`Scroll to last watched episode S${lastWatchedEpisode.season_number}E${lastWatchedEpisode.episode_number}`}
-              >
-                {floatingState.direction === "up" ? (
-                  <ArrowUp className="w-4 h-4 animate-bounce" />
-                ) : (
-                  <ArrowDown className="w-4 h-4 animate-bounce" />
-                )}
-                <span className="hidden sm:inline">
-                  Last Watched (S{lastWatchedEpisode.season_number}E{lastWatchedEpisode.episode_number})
-                </span>
-                <span className="sm:hidden">
-                  S{lastWatchedEpisode.season_number}E{lastWatchedEpisode.episode_number}
-                </span>
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="left">
-              Scroll to last watched episode (S{lastWatchedEpisode.season_number}E{lastWatchedEpisode.episode_number})
-            </TooltipContent>
-          </Tooltip>
-        </div>
-      )}
-    </div>
-  );
 }
 
 function DetailEpisodeRow({
@@ -1002,7 +1352,7 @@ function DetailEpisodeRow({
       onTouchMove={handleTouchMove}
       onTouchEnd={cancelLongPress}
       onTouchCancel={cancelLongPress}
-      className={`group relative rounded-2xl border transition-all flex items-stretch justify-between overflow-hidden [-webkit-touch-callout:none] ${disabled || !isAired ? "pointer-events-none select-none opacity-60" : "cursor-pointer select-none"
+      className={`group relative isolate min-h-[7.75rem] rounded-2xl border transition-colors flex items-stretch justify-between overflow-hidden [-webkit-touch-callout:none] ${disabled || !isAired ? "pointer-events-none select-none opacity-60" : "cursor-pointer select-none"
         } ${isWatched
           ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/15"
           : "bg-card/90 border-border/40 hover:border-primary/40 hover:bg-card-hover text-foreground shadow-sm"
@@ -1015,12 +1365,14 @@ function DetailEpisodeRow({
 
       {/* Full-Height Image Flushing Left Edge */}
       {episode.still_path ? (
-        <div className="relative w-28 sm:w-36 md:w-44 flex-shrink-0 bg-muted overflow-hidden">
+        <div className="relative w-28 sm:w-36 flex-shrink-0 bg-muted overflow-hidden">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src={episode.still_path}
             alt={episode.name || `Episode ${episode.episode_number}`}
-            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+            loading="lazy"
+            decoding="async"
+            className="w-full h-full object-cover"
           />
         </div>
       ) : (
@@ -1049,9 +1401,9 @@ function DetailEpisodeRow({
               )}
             </div>
 
-            {/* Watch Checkbox Tooltip Button (Only for aired episodes) */}
+            {/* Round watch toggle (only for aired episodes) */}
             {!disabled && isAired && (
-              <div className="flex-shrink-0 z-20">
+              <div className="flex-shrink-0">
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <button
@@ -1060,9 +1412,10 @@ function DetailEpisodeRow({
                         handleToggle();
                       }}
                       disabled={isUpdating}
-                      className={`flex items-center gap-1 bg-transparent border-0 text-xs font-semibold p-0 transition-colors ${isWatched
-                        ? "text-emerald-400 hover:text-emerald-300"
-                        : "text-muted-foreground hover:text-foreground"
+                      aria-label={isWatched ? "Mark unwatched" : "Mark watched"}
+                      className={`w-7 h-7 rounded-full border flex items-center justify-center transition-all ${isWatched
+                        ? "bg-emerald-500 border-emerald-500 text-white"
+                        : "border-border text-transparent hover:border-primary hover:text-primary/60"
                         } ${isUpdating ? "opacity-60 cursor-not-allowed" : "cursor-pointer"}`}
                     >
                       {isUpdating ? (
@@ -1070,9 +1423,6 @@ function DetailEpisodeRow({
                       ) : (
                         <Check className="w-3.5 h-3.5 stroke-[3]" />
                       )}
-                      <span className="hidden lg:inline">
-                        {isUpdating ? "Updating..." : isWatched ? "Watched" : "Mark Watched"}
-                      </span>
                     </button>
                   </TooltipTrigger>
                   <TooltipContent>

@@ -8,6 +8,7 @@ import { GuestBanner } from "@/app/components/guest-banner";
 import { TooltipProvider } from "@/app/components/ui/tooltip";
 import { getUserSettings, getAllMediaWithState } from "@/lib/db";
 import { Toaster } from "react-hot-toast";
+import { TitleShell } from "@/app/components/title-panel/title-shell";
 
 const outfit = Outfit({
   subsets: ["latin"],
@@ -34,8 +35,10 @@ export const metadata: Metadata = {
 
 export default async function RootLayout({
   children,
+  modal,
 }: Readonly<{
   children: React.ReactNode;
+  modal: React.ReactNode;
 }>) {
   const [settings, allMedia, sessionUser] = await Promise.all([
     getUserSettings(),
@@ -129,19 +132,23 @@ export default async function RootLayout({
                 },
               }}
             />
-            <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
+            <TitleShell
+              modal={modal}
+              footer={
+                <footer className="border-t border-border/40 py-6 text-center text-xs text-muted-foreground bg-card/20">
+                  <div className="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
+                    <span className="font-heading font-semibold text-foreground/80">
+                      BingePulse © 2026. All rights reserved.
+                    </span>
+                    <span className="text-[11px]">
+                      Created by MIGISHA Yvan
+                    </span>
+                  </div>
+                </footer>
+              }
+            >
               {children}
-            </main>
-            <footer className="border-t border-border/40 py-6 text-center text-xs text-muted-foreground bg-card/20">
-              <div className="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
-                <span className="font-heading font-semibold text-foreground/80">
-                  BingePulse © 2026. All rights reserved.
-                </span>
-                <span className="text-[11px]">
-                  Created by MIGISHA Yvan
-                </span>
-              </div>
-            </footer>
+            </TitleShell>
           </TooltipProvider>
         </ThemeProvider>
       </body>

@@ -80,7 +80,7 @@ export function Header({ counts, initialUser = null }: HeaderProps) {
 
   return (
     <header className="sticky top-0 z-40 w-full border-b border-border/40 bg-background/80 backdrop-blur-xl transition-all">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+      <div className="site-header-inner max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
         {/* Logo & Brand Monogram */}
         <Link href="/" className="flex items-center gap-3 group flex-shrink-0">
           {/* eslint-disable-next-line @next/next/no-img-element */}

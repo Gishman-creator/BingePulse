@@ -17,7 +17,7 @@ import {
 import { searchTmdb, fetchTmdbDetails, MOCK_DEMO_ITEMS } from "@/lib/tmdb";
 import { MediaType } from "@/lib/types";
 import { getSessionUser } from "@/lib/auth-utils";
-import { formatShortDate } from "@/lib/date-utils";
+import { formatShortDate, formatNotificationMessage } from "@/lib/date-utils";
 
 export async function searchTmdbAction(query: string) {
   if (!query || query.trim() === "") return [];
@@ -472,7 +472,24 @@ export async function syncAiredEpisodesAction(mediaId: number) {
   return { success: true };
 }
 
+// Stored notifications come back with display dates ("Nov 21, 2026") while new ones carry ISO dates, so
+// both sides are normalised before comparing.
+const notificationKey = (mediaId: number | null, title: string, message: string) =>
+  `${mediaId}_${title}_${formatNotificationMessage(message)}`;
+
+// Every page load asks for an update check and a check takes a while, so without this several checks
+// overlap and each one creates the same notifications.
+let updateCheckInFlight: Promise<Awaited<ReturnType<typeof runUpdateCheck>>> | null = null;
+
 export async function checkForUpdatesAction(force: boolean = false) {
+  if (updateCheckInFlight) return updateCheckInFlight;
+  updateCheckInFlight = runUpdateCheck(force).finally(() => {
+    updateCheckInFlight = null;
+  });
+  return updateCheckInFlight;
+}
+
+async function runUpdateCheck(force: boolean) {
   // 1. Verify user is logged in
   const user = await getSessionUser();
   if (!user) {
@@ -500,7 +517,7 @@ export async function checkForUpdatesAction(force: boolean = false) {
   // Fetch existing notifications to avoid duplicating notifications
   const existingNotifications = await getNotifications();
   const notifiedKeys = new Set(
-    existingNotifications.map((n) => `${n.media_id}_${n.title}_${n.message}`)
+    existingNotifications.map((n) => notificationKey(n.media_id, n.title, n.message))
   );
 
   let newNotificationsCount = 0;
@@ -533,12 +550,13 @@ export async function checkForUpdatesAction(force: boolean = false) {
             if (ep.air_date && isEligibleDate(ep.air_date) && !ep.is_watched) {
               const notificationTitle = `Episode Aired: ${item.title}`;
               const notificationMsg = `Season ${ep.season_number} Episode ${ep.episode_number} ("${ep.name || 'Episode ' + ep.episode_number}") aired on ${ep.air_date}.`;
-              const key = `${item.id}_${notificationTitle}_${notificationMsg}`;
+              const key = notificationKey(item.id, notificationTitle, notificationMsg);
 
               if (!notifiedKeys.has(key)) {
-                await createNotification(notificationTitle, notificationMsg, "episode_air", item.id);
-                notifiedKeys.add(key);
+                if (await createNotification(notificationTitle, notificationMsg, "episode_air", item.id)) {
+                  notifiedKeys.add(key);
                 newNotificationsCount++;
+                }
               }
             }
           }
@@ -597,13 +615,14 @@ export async function checkForUpdatesAction(force: boolean = false) {
             // Never notify for past episodes that aired on or before the title was tracked
             if (ep.air_date && ep.air_date > itemTrackedDate && isEligibleDate(ep.air_date)) {
               const nTitle = `Episode Aired: ${item.title}`;
-              const formattedDate = formatShortDate(ep.air_date);
-              const nMsg = `Season ${ep.season_number} Episode ${ep.episode_number} ("${ep.name || 'Episode ' + ep.episode_number}") aired on ${formattedDate}.`;
-              const nKey = `${item.id}_${nTitle}_${nMsg}`;
+              // Same wording (ISO date) as the notification created for already-tracked episodes above
+              const nMsg = `Season ${ep.season_number} Episode ${ep.episode_number} ("${ep.name || 'Episode ' + ep.episode_number}") aired on ${ep.air_date}.`;
+              const nKey = notificationKey(item.id, nTitle, nMsg);
               if (!notifiedKeys.has(nKey)) {
-                await createNotification(nTitle, nMsg, "episode_air", item.id);
-                notifiedKeys.add(nKey);
+                if (await createNotification(nTitle, nMsg, "episode_air", item.id)) {
+                  notifiedKeys.add(nKey);
                 newNotificationsCount++;
+                }
               }
             }
           } else {
@@ -627,13 +646,14 @@ export async function checkForUpdatesAction(force: boolean = false) {
 
               if (!currentEp.air_date && ep.air_date && ep.air_date >= today && ep.air_date > itemTrackedDate) {
                 const formattedDate = formatShortDate(ep.air_date);
-                await createNotification(
+                if (await createNotification(
                   `Air Date Announced for ${item.title}`,
                   `Season ${ep.season_number} Episode ${ep.episode_number} ("${ep.name || 'Episode ' + ep.episode_number}") is scheduled to air on ${formattedDate}.`,
                   "episode_air",
                   item.id
-                );
-                newNotificationsCount++;
+                )) {
+                  newNotificationsCount++;
+                }
               }
             }
           }
@@ -642,21 +662,23 @@ export async function checkForUpdatesAction(force: boolean = false) {
         // Only notify new season/episodes if the title wasn't just tracked today and not the initial checkup
         if (itemTrackedDate < today && lastCheckup !== null) {
           if (addedNewSeason) {
-            await createNotification(
+            if (await createNotification(
               `New Season for ${item.title}`,
               `A new season has been detected! Season episodes have been added to your tracker.`,
               "new_season",
               item.id
-            );
-            newNotificationsCount++;
+            )) {
+              newNotificationsCount++;
+            }
           } else if (newEpisodesCount > 0) {
-            await createNotification(
+            if (await createNotification(
               `New Episodes for ${item.title}`,
               `${newEpisodesCount} new episode(s) have been added to your tracker.`,
               "new_season",
               item.id
-            );
-            newNotificationsCount++;
+            )) {
+              newNotificationsCount++;
+            }
           }
         }
       } else if (item.media_type === "movie") {
@@ -681,12 +703,13 @@ export async function checkForUpdatesAction(force: boolean = false) {
             if (releaseDateMatches && !wasReleasedInPast) {
               const relTitle = `Movie Released: ${item.title}`;
               const relMsg = `"${item.title}" is now released! It has been moved to your Up Next queue.`;
-              const relKey = `${item.id}_${relTitle}_${relMsg}`;
+              const relKey = notificationKey(item.id, relTitle, relMsg);
 
               if (!notifiedKeys.has(relKey)) {
-                await createNotification(relTitle, relMsg, "movie_release", item.id);
-                notifiedKeys.add(relKey);
+                if (await createNotification(relTitle, relMsg, "movie_release", item.id)) {
+                  notifiedKeys.add(relKey);
                 newNotificationsCount++;
+                }
               }
             }
           } else if (details.next_release_date && item.next_release_date !== details.next_release_date) {
@@ -697,13 +720,14 @@ export async function checkForUpdatesAction(force: boolean = false) {
 
             if (!item.next_release_date && details.next_release_date && details.next_release_date >= today && details.next_release_date > itemTrackedDate) {
               const formattedDate = formatShortDate(details.next_release_date);
-              await createNotification(
+              if (await createNotification(
                 `Release Date Confirmed: ${item.title}`,
                 `"${item.title}" has a confirmed release date of ${formattedDate}.`,
                 "movie_release",
                 item.id
-              );
-              newNotificationsCount++;
+              )) {
+                newNotificationsCount++;
+              }
             }
           }
         }

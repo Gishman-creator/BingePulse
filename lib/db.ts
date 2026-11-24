@@ -516,18 +516,42 @@ export async function getNotifications(): Promise<NotificationItem[]> {
   }));
 }
 
+/**
+ * Creates a notification. Returns false (and writes nothing) when the same "aired / released" notification
+ * already exists, so overlapping update checks can never produce doubles. The comparison is done in SQL, in
+ * one statement, so two checks running at the same moment cannot both pass it.
+ */
 export async function createNotification(
   title: string,
   message: string,
   type: "new_season" | "episode_air" | "movie_release" | "general",
   mediaId: number | null
-): Promise<void> {
+): Promise<boolean> {
   const client = await ensureSchemaInitialized();
+
+  // "New Season" / "New Episodes" messages can legitimately repeat on later days, so only the
+  // per-episode and per-movie notifications (which name the episode / title) are de-duplicated.
+  if (type === "episode_air" || type === "movie_release") {
+    // The same event may have been stored with the raw ISO date or the display date; treat both as equal
+    const formatted = formatNotificationMessage(message);
+    const res = await client.execute({
+      sql: `INSERT INTO notifications (title, message, type, media_id, is_read)
+            SELECT ?, ?, ?, ?, 0
+            WHERE NOT EXISTS (
+              SELECT 1 FROM notifications
+              WHERE title = ? AND message IN (?, ?) AND media_id IS ?
+            )`,
+      args: [title, message, type, mediaId, title, message, formatted, mediaId],
+    });
+    return res.rowsAffected > 0;
+  }
+
   await client.execute({
     sql: `INSERT INTO notifications (title, message, type, media_id, is_read)
           VALUES (?, ?, ?, ?, 0)`,
     args: [title, message, type, mediaId],
   });
+  return true;
 }
 
 export async function markNotificationRead(id: number): Promise<void> {

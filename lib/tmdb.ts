@@ -248,10 +248,14 @@ async function fetchTmdbDetailsUncached(
               const sRes = await fetch(sUrl, { headers, ...fetchOptions });
               if (!sRes.ok) return [];
               const sData = await sRes.json();
-              return (sData.episodes || []).map((ep: any) => ({
+              // Episodes without an air date are announced placeholders (e.g. an upcoming season that
+              // TMDb already lists with a single "Episode 1"). Never invent a date for them: a made-up
+              // past date made them look aired and created phantom seasons. They are added by the
+              // episode sync once TMDb publishes a real air date.
+              return (sData.episodes || []).filter((ep: any) => Boolean(ep.air_date)).map((ep: any) => ({
                 season_number: ep.season_number,
                 episode_number: ep.episode_number,
-                air_date: ep.air_date || "2024-01-01",
+                air_date: ep.air_date as string,
                 name: ep.name || `Episode ${ep.episode_number}`,
                 overview: ep.overview || "",
                 still_path: ep.still_path ? getImageUrl(ep.still_path) : (data.backdrop_path ? getImageUrl(data.backdrop_path) : null),
@@ -314,10 +318,11 @@ async function fetchTmdbDetailsUncached(
       // Fallback: If no TMDb API key or seasons data, fetch from TVMaze directly
       const tvmazeEps = await fetchTvmazeEpisodes(titleName || `Show #${tmdbId}`, imdbId, bypassCache);
       if (tvmazeEps && tvmazeEps.length > 0) {
-        episodes = tvmazeEps.map((ep) => ({
+        // Same rule as above: no invented dates for episodes TVMaze has not scheduled yet
+        episodes = tvmazeEps.filter((ep) => Boolean(ep.air_date)).map((ep) => ({
           season_number: ep.season_number,
           episode_number: ep.episode_number,
-          air_date: ep.air_date || "2024-01-01",
+          air_date: ep.air_date as string,
           name: ep.name,
           overview: ep.overview,
           still_path: ep.still_path || (data?.backdrop_path ? getImageUrl(data.backdrop_path) : null),
@@ -475,4 +480,51 @@ export async function fetchTmdbDetails(
   promise.catch(() => detailsMemo.delete(key));
   if (detailsMemo.size > 200) detailsMemo.delete(detailsMemo.keys().next().value as string);
   return promise;
+}
+
+export interface TmdbSeasonInfo {
+  name: string | null;
+  overview: string | null;
+  air_date: string | null;
+  /** TMDb community score out of 10 (season score, or the mean of its episode scores) */
+  vote_average: number | null;
+  vote_count: number | null;
+  /** Number of episodes TMDb lists with an air date for this season */
+  episode_count: number;
+}
+
+/** Season-level details (score, synopsis, air date) used by the title page's season summary */
+export async function fetchTmdbSeasonInfo(tmdbId: number, seasonNumber: number): Promise<TmdbSeasonInfo | null> {
+  const apiKey = process.env.TMDB_API_KEY?.trim();
+  if (!apiKey) return null;
+  try {
+    const isToken = apiKey.length > 50;
+    const headers: Record<string, string> = { accept: "application/json" };
+    if (isToken) headers["Authorization"] = `Bearer ${apiKey}`;
+    const url = isToken
+      ? `${TMDB_BASE_URL}/tv/${tmdbId}/season/${seasonNumber}`
+      : `${TMDB_BASE_URL}/tv/${tmdbId}/season/${seasonNumber}?api_key=${apiKey}`;
+    const res = await fetch(url, { headers, next: { revalidate: 3600 } });
+    if (!res.ok) return null;
+    const data = await res.json();
+
+    const eps: any[] = (data.episodes || []).filter((e: any) => e.air_date);
+    const scored = eps.filter((e) => e.vote_average > 0 && e.vote_count > 0);
+    const meanEpisodeScore = scored.length
+      ? scored.reduce((sum, e) => sum + e.vote_average, 0) / scored.length
+      : null;
+    const seasonScore = data.vote_average > 0 ? Number(data.vote_average) : meanEpisodeScore;
+
+    return {
+      name: data.name || null,
+      overview: data.overview || null,
+      air_date: data.air_date || null,
+      vote_average: seasonScore ? Math.round(seasonScore * 10) / 10 : null,
+      vote_count: scored.reduce((sum, e) => sum + (e.vote_count || 0), 0) || null,
+      episode_count: eps.length,
+    };
+  } catch (e) {
+    console.warn(`Error fetching TMDb season ${seasonNumber} info:`, e);
+    return null;
+  }
 }

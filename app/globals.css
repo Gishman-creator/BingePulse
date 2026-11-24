@@ -155,3 +155,84 @@
   animation-play-state: paused;
 }
 
+
+/* Split view: while a title is open beside the page, the page is only a narrow column,
+   so its card grids use viewport breakpoints that no longer fit. Collapse them. */
+@media (min-width: 1024px) {
+  main[data-split="true"] .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+  }
+  main[data-split="true"] .grid > .lg\:block,
+  main[data-split="true"] .grid > .md\:block {
+    display: block;
+  }
+}
+
+/* Title panel: floating card on large screens slides in from the right and fades */
+@keyframes title-panel-in {
+  from {
+    opacity: 0;
+    transform: translate3d(56px, 0, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes title-panel-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(72px, 0, 0) scale(0.97);
+  }
+}
+@keyframes title-page-settle {
+  from {
+    opacity: 0.55;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.title-page-settle {
+  animation: title-page-settle 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@media (min-width: 1024px) {
+  [data-title-sheet][data-open="true"] {
+    animation: title-panel-in 620ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  [data-title-sheet][data-closing="true"] {
+    animation: title-panel-out 440ms cubic-bezier(0.45, 0, 0.15, 1) both;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-title-sheet][data-open="true"],
+  [data-title-sheet][data-closing="true"] {
+    animation-duration: 1ms;
+  }
+}
+
+/* While a title sheet is open on phones, never let the page underneath scroll or bounce */
+@media (max-width: 1023px) {
+  html[data-title-panel="open"],
+  html[data-title-panel="open"] body {
+    overscroll-behavior: none;
+  }
+}
+
+/* With a title open on a big screen the top bar spans the full width, lining up with the page column on the
+   left and the floating title panel on the right */
+.site-header-inner {
+  transition: max-width 400ms cubic-bezier(0.22, 1, 0.36, 1), padding 400ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@media (min-width: 1024px) {
+  html[data-title-panel="open"] .site-header-inner {
+    max-width: none;
+    padding-left: 1.25rem;
+    padding-right: 1rem;
+  }
+}
