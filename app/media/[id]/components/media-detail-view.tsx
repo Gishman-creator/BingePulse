@@ -982,7 +982,7 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
               {trailer && (
                 <button
                   onClick={() => setShowTrailer(true)}
-                  className="group h-11 pl-3.5 pr-5 rounded-xl text-sm font-bold flex items-center gap-2.5 bg-card/80 hover:bg-card border border-border/70 text-foreground shadow-sm transition-colors cursor-pointer"
+                  className="group h-11 pl-3.5 pr-5 rounded-xl text-sm font-bold flex items-center gap-2.5 bg-card hover:bg-card-hover border border-border/70 text-foreground shadow-[0_6px_16px_-4px_rgb(0_0_0/0.4),inset_0_1px_0_rgb(255_255_255/0.1)] hover:-translate-y-0.5 hover:shadow-[0_10px_22px_-6px_rgb(0_0_0/0.5),inset_0_1px_0_rgb(255_255_255/0.12)] active:translate-y-0 active:shadow-[0_2px_6px_-2px_rgb(0_0_0/0.45),inset_0_1px_0_rgb(255_255_255/0.08)] transition-all duration-200 cursor-pointer"
                 >
                   <YouTubeLogo className="w-7 h-5 drop-shadow-sm transition-transform duration-200 group-hover:scale-110" />
                   Watch Trailer
