@@ -1054,7 +1054,7 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
               className={`sticky ${stickyTop} z-30 -mx-4 sm:-mx-6 lg:-mx-4 px-4 sm:px-6 lg:px-4 py-2.5 bg-background/95 border-b border-border/40`}
             >
               <div className="flex items-center gap-3">
-              <div data-no-swipe className="relative flex-1 min-w-0 flex items-center gap-2 overflow-x-auto custom-scrollbar pb-0.5">
+              <div data-no-swipe className="relative flex-1 min-w-0 flex items-center gap-2 overflow-x-auto hide-scrollbar">
                 <span
                   ref={pillRef}
                   aria-hidden="true"
