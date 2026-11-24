@@ -528,3 +528,62 @@ export async function fetchTmdbSeasonInfo(tmdbId: number, seasonNumber: number):
     return null;
   }
 }
+
+export interface TmdbTrailer {
+  /** YouTube video id */
+  key: string;
+  name: string;
+  type: string;
+}
+
+// Names of videos that belong to a later season ("Season 2 Trailer", "II", "2nd Season"...)
+const LATER_SEASON = /season\s*([2-9]|\d{2,})|([2-9]|\d{2,})(st|nd|rd|th)\s*season|\bpart\s*([2-9])\b|\b(II|III|IV|V|VI)\b|final season/i;
+
+/** The YouTube trailer of the first season (or the movie): official trailers first, then teasers, earliest first */
+export async function fetchTmdbTrailer(tmdbId: number, mediaType: MediaType): Promise<TmdbTrailer | null> {
+  const apiKey = process.env.TMDB_API_KEY?.trim();
+  if (!apiKey) return null;
+  const isToken = apiKey.length > 50;
+  const headers: Record<string, string> = { accept: "application/json" };
+  if (isToken) headers["Authorization"] = `Bearer ${apiKey}`;
+  // Anime often only has Japanese trailers, so accept those after English ones
+  const query = `language=en-US&include_video_language=en,ja,null${isToken ? "" : `&api_key=${apiKey}`}`;
+
+  const load = async (path: string): Promise<any[]> => {
+    try {
+      const res = await fetch(`${TMDB_BASE_URL}/${path}/videos?${query}`, { headers, next: { revalidate: 86400 } });
+      if (!res.ok) return [];
+      const data = await res.json();
+      return (data.results || []).filter(
+        (v: any) => v.site === "YouTube" && v.key && (v.type === "Trailer" || v.type === "Teaser")
+      );
+    } catch (e) {
+      console.warn("Error fetching TMDb videos:", e);
+      return [];
+    }
+  };
+
+  // Re-release / format-specific cuts are a worse default than the original trailer
+  const REISSUE = /anniversary|re-?release|restor|remaster|imax|dolby|4k/i;
+  const rank = (v: any) =>
+    (v.type === "Trailer" ? 0 : 2) +
+    (v.official ? 0 : 1) +
+    (v.iso_639_1 === "en" ? 0 : 0.5) +
+    (REISSUE.test(String(v.name || "")) ? 3 : 0);
+  const pick = (videos: any[]) =>
+    [...videos].sort((a, b) => rank(a) - rank(b) || String(a.published_at).localeCompare(String(b.published_at)))[0];
+  const toTrailer = (v: any): TmdbTrailer => ({ key: v.key, name: v.name || "Trailer", type: v.type });
+
+  if (mediaType === "movie") {
+    const best = pick(await load(`movie/${tmdbId}`));
+    return best ? toTrailer(best) : null;
+  }
+
+  // Series: the first season's own trailer, then the show's earliest trailer that is not about a later season
+  const seasonOne = pick(await load(`tv/${tmdbId}/season/1`));
+  if (seasonOne) return toTrailer(seasonOne);
+  const show = await load(`tv/${tmdbId}`);
+  const firstSeasonOnly = show.filter((v) => !LATER_SEASON.test(String(v.name || "")));
+  const best = pick(firstSeasonOnly.length ? firstSeasonOnly : show);
+  return best ? toTrailer(best) : null;
+}

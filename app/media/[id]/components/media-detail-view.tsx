@@ -24,7 +24,8 @@ import {
   Star,
 } from "lucide-react";
 import { MediaWithWatchState, EpisodeWatchHistory } from "@/lib/types";
-import type { TmdbSeasonInfo } from "@/lib/tmdb";
+import type { TmdbSeasonInfo, TmdbTrailer } from "@/lib/tmdb";
+import { TrailerDialog, YouTubeLogo } from "./trailer-dialog";
 import { normalizeAnimeSeasons } from "@/lib/tmdb";
 import {
   toggleMovieWatchedAction,
@@ -154,6 +155,20 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
   const [isTracking, setIsTracking] = useState(false);
   const [isMarkingSeason, setIsMarkingSeason] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+
+  // Trailer (YouTube, via TMDb): looked up quietly in the background; the button only appears if there is one
+  const [trailer, setTrailer] = useState<TmdbTrailer | null>(null);
+  const [showTrailer, setShowTrailer] = useState(false);
+  useEffect(() => {
+    setTrailer(null);
+    setShowTrailer(false);
+    const controller = new AbortController();
+    fetch(`/api/trailer?tmdb=${savedItem.tmdb_id}&type=${savedItem.media_type}`, { signal: controller.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((t: TmdbTrailer | null) => setTrailer(t && t.key ? t : null))
+      .catch(() => {});
+    return () => controller.abort();
+  }, [savedItem.tmdb_id, savedItem.media_type]);
   const [episodesState, setEpisodesState] = useState<EpisodeWatchHistory[]>(item.episodes || []);
 
   useEffect(() => {
@@ -964,6 +979,15 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
 
             {/* Actions */}
             <div className="flex items-center gap-2.5 flex-wrap pt-1">
+              {trailer && (
+                <button
+                  onClick={() => setShowTrailer(true)}
+                  className="group h-11 pl-3.5 pr-5 rounded-xl text-sm font-bold flex items-center gap-2.5 bg-card/80 hover:bg-card border border-border/70 text-foreground shadow-sm transition-colors cursor-pointer"
+                >
+                  <YouTubeLogo className="w-7 h-5 drop-shadow-sm transition-transform duration-200 group-hover:scale-110" />
+                  Watch Trailer
+                </button>
+              )}
               {!isTracked ? (
                 <button
                   onClick={handleTrack}
@@ -1224,6 +1248,10 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
           </div>
         )}
       </div>
+
+      {showTrailer && trailer && (
+        <TrailerDialog videoKey={trailer.key} title={item.title} onClose={() => setShowTrailer(false)} />
+      )}
 
       <ConfirmDialog
         isOpen={showDeleteConfirm}
