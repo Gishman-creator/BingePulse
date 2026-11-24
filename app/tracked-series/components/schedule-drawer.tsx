@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { X, CheckCheck, Calendar, Sparkles } from "lucide-react";
+import { toast } from "react-hot-toast";
 import { MediaWithWatchState, EpisodeWatchHistory } from "@/lib/types";
 import { EpisodeTracker } from "./episode-tracker";
 import { markSeasonWatchedAction } from "@/app/actions/media-actions";
@@ -39,7 +40,18 @@ export function ScheduleDrawer({ series, isOpen, onClose }: ScheduleDrawerProps)
 
   const handleMarkSeason = async () => {
     setIsMarking(true);
-    await markSeasonWatchedAction(series.id, activeSeason);
+    try {
+      const res = await markSeasonWatchedAction(series.id, activeSeason);
+      if (!res.success) {
+        toast.error(
+          res.error === "AUTH_REQUIRED"
+            ? res.message || "Please log in to update watch status."
+            : res.message || "Unable to update season watch status."
+        );
+      }
+    } catch {
+      toast.error("Unable to update season watch status. Check your connection and try again.");
+    }
     setIsMarking(false);
   };
 

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Check, Calendar } from "lucide-react";
+import { toast } from "react-hot-toast";
 import { EpisodeWatchHistory } from "@/lib/types";
 import { toggleEpisodeWatchedAction } from "@/app/actions/media-actions";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/app/components/ui/tooltip";
@@ -21,7 +22,21 @@ export function EpisodeTracker({ mediaId, episode }: EpisodeTrackerProps) {
     setIsUpdating(true);
     const newStatus = !isWatched;
     setIsWatched(newStatus);
-    await toggleEpisodeWatchedAction(mediaId, episode.season_number, episode.episode_number);
+    // Roll the checkmark back if the server does not accept the change (not logged in, error, network failure)
+    try {
+      const res = await toggleEpisodeWatchedAction(mediaId, episode.season_number, episode.episode_number);
+      if (!res.success) {
+        setIsWatched(!newStatus);
+        toast.error(
+          res.error === "AUTH_REQUIRED"
+            ? res.message || "Please log in to update watch status."
+            : res.message || "Unable to update episode watch status."
+        );
+      }
+    } catch {
+      setIsWatched(!newStatus);
+      toast.error("Unable to update episode watch status. Check your connection and try again.");
+    }
     setIsUpdating(false);
   };
 

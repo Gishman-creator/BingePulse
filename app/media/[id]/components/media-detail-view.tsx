@@ -525,7 +525,8 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
   const markSeasonWatched = async () => {
     if (isMarkingSeason) return;
     setIsMarkingSeason(true);
-    // Optimistic update
+    // Optimistic update, rolled back if the server does not accept it (not logged in, error, network failure)
+    const previousEpisodes = episodesState;
     const today = new Date().toISOString().split("T")[0];
     setEpisodesState((prev) =>
       prev.map((ep) => {
@@ -536,13 +537,23 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
         return ep;
       })
     );
-    const res = await markSeasonWatchedAction(item.id, activeSeason);
+    let res: Awaited<ReturnType<typeof markSeasonWatchedAction>>;
+    try {
+      res = await markSeasonWatchedAction(item.id, activeSeason);
+    } catch {
+      setIsMarkingSeason(false);
+      setEpisodesState(previousEpisodes);
+      toast.error("Unable to update season watch status. Check your connection and try again.");
+      return;
+    }
     setIsMarkingSeason(false);
     if (res.error === "AUTH_REQUIRED") {
+      setEpisodesState(previousEpisodes);
       toast.error(res.message || "Please log in to update watch status.");
       return;
     }
     if (!res.success) {
+      setEpisodesState(previousEpisodes);
       toast.error(res.message || "Unable to update season watch status.");
       return;
     }
@@ -827,15 +838,18 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
               {isTracked &&
                 currentSeasonEpisodes.length > 0 &&
                 (currentSeasonEpisodes.every((e) => e.is_watched) ? (
-                  <span
-                    title={`${activeSeason === 0 ? "Specials" : `Season ${activeSeason}`} watched`}
-                    className="inline-flex items-center justify-center gap-1.5 h-9 w-9 sm:w-auto sm:px-3.5 rounded-full text-xs font-bold text-emerald-400 bg-emerald-500/10 flex-shrink-0"
+                  <button
+                    type="button"
+                    disabled
+                    aria-label={`${activeSeason === 0 ? "Specials" : `Season ${activeSeason}`} already watched`}
+                    title={`${activeSeason === 0 ? "Specials" : `Season ${activeSeason}`} already watched`}
+                    className="inline-flex items-center justify-center gap-1.5 h-9 w-9 sm:w-auto sm:px-3.5 rounded-full text-xs font-bold text-emerald-400 bg-emerald-500/10 opacity-70 cursor-not-allowed flex-shrink-0"
                   >
                     <CheckCheck className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                     <span className="hidden sm:inline">
                       {activeSeason === 0 ? "Specials" : `Season ${activeSeason}`} watched
                     </span>
-                  </span>
+                  </button>
                 ) : (
                   <button
                     onClick={markSeasonWatched}
@@ -1319,7 +1333,16 @@ function DetailEpisodeRow({
     }
     setIsUpdating(true);
 
-    const res = await toggleEpisodeWatchedAction(mediaId, episode.season_number, episode.episode_number);
+    let res: Awaited<ReturnType<typeof toggleEpisodeWatchedAction>>;
+    try {
+      res = await toggleEpisodeWatchedAction(mediaId, episode.season_number, episode.episode_number);
+    } catch {
+      setIsUpdating(false);
+      toast.error("Unable to update episode watch status. Check your connection and try again.");
+      setIsWatched(!nextWatched);
+      if (onToggleEpisode) onToggleEpisode(episode.season_number, episode.episode_number, !nextWatched);
+      return;
+    }
     setIsUpdating(false);
 
     if (res.error === "AUTH_REQUIRED") {
