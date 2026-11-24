@@ -774,7 +774,7 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
           <section
             id="season-episode-tracker"
             ref={episodesSectionRef}
-            className="space-y-4"
+            className="space-y-4 pt-5 sm:pt-8"
             onTouchStart={(e) => {
               const t = e.touches[0];
               swipeStartRef.current =

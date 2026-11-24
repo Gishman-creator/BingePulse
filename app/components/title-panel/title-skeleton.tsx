@@ -60,7 +60,7 @@ export function TitleSkeleton() {
         </div>
 
         {/* Episodes */}
-        <div className="space-y-4">
+        <div className="space-y-4 pt-5 sm:pt-8">
           <div className="flex items-end justify-between gap-3">
             <div className="space-y-2">
               <div className="h-6 w-28 rounded-lg bg-muted/40" />
