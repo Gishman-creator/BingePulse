@@ -124,6 +124,35 @@ type LiveRatings = Partial<
   >
 >;
 
+const scrollAnimations = new WeakMap<HTMLElement, number>();
+
+/** Stops a running glide started by animateScroll (e.g. when a finger touches the strip) */
+function cancelScrollAnimation(el: HTMLElement) {
+  const frame = scrollAnimations.get(el);
+  if (frame === undefined) return;
+  cancelAnimationFrame(frame);
+  scrollAnimations.delete(el);
+  el.style.scrollSnapType = "";
+}
+
+/** A short, even glide to `left` (the browser's own smooth scroll is slower and its speed cannot be set) */
+function animateScroll(el: HTMLElement, left: number, ms: number) {
+  cancelScrollAnimation(el);
+  const from = el.scrollLeft;
+  const start = performance.now();
+  el.style.scrollSnapType = "none"; // snapping would fight the glide; it is switched back on when it ends
+  const tick = (now: number) => {
+    const p = Math.min(1, (now - start) / ms);
+    el.scrollLeft = from + (left - from) * (1 - Math.pow(1 - p, 3));
+    if (p < 1) scrollAnimations.set(el, requestAnimationFrame(tick));
+    else {
+      scrollAnimations.delete(el);
+      el.style.scrollSnapType = "";
+    }
+  };
+  scrollAnimations.set(el, requestAnimationFrame(tick));
+}
+
 export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDetailViewProps) {
   const router = useRouter();
 
@@ -163,11 +192,23 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
     setTrailer(null);
     setShowTrailer(false);
     const controller = new AbortController();
-    fetch(`/api/trailer?tmdb=${savedItem.tmdb_id}&type=${savedItem.media_type}`, { signal: controller.signal })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((t: TmdbTrailer | null) => setTrailer(t && t.key ? t : null))
-      .catch(() => {});
-    return () => controller.abort();
+    let retry: number | undefined;
+    // Works for any title, tracked or not. One quiet retry covers a slow or failed first lookup.
+    const load = (attempt: number) =>
+      fetch(`/api/trailer?tmdb=${savedItem.tmdb_id}&type=${savedItem.media_type}`, { signal: controller.signal })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((t: TmdbTrailer | null) => {
+          if (t && t.key) setTrailer(t);
+          else if (attempt === 0) retry = window.setTimeout(() => load(1), 1500);
+        })
+        .catch(() => {
+          if (!controller.signal.aborted && attempt === 0) retry = window.setTimeout(() => load(1), 1500);
+        });
+    load(0);
+    return () => {
+      controller.abort();
+      window.clearTimeout(retry);
+    };
   }, [savedItem.tmdb_id, savedItem.media_type]);
   const [episodesState, setEpisodesState] = useState<EpisodeWatchHistory[]>(item.episodes || []);
 
@@ -359,313 +400,238 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
 
   const currentSeasonEpisodes = episodesBySeason[activeSeason] || [];
 
-  // ── Season switching: tabs, swipe, horizontal scroll ──
-  // The episode list of the selected season is shown in a "stage" together with its neighbours. While you swipe, the
-  // lists follow your finger; on release (or when a tab is tapped) they glide the rest of the way, and the new season
-  // becomes the selected one when they arrive.
-  const SEASON_GAP = 28; // px of space between two seasons' episode lists while they slide
-  const [stage, setStage] = useState<{
-    width: number;
-    minHeight: number;
-    neighbors: { season: number; side: -1 | 1 }[];
-  } | null>(null);
-  const [settlingTo, setSettlingTo] = useState<number | null>(null);
+  // ── Season switching ──
+  // All seasons sit side by side in one strip that the browser scrolls and snaps natively (touch, trackpad, mouse
+  // wheel). Nothing is driven from JavaScript while you swipe, so it cannot stall or lag; the code only follows along
+  // (tab highlight, strip height) and records which season ended up selected.
+  const SEASON_GAP = 28; // px between two seasons
   const stageRef = useRef<HTMLDivElement>(null);
-  const gridRef = useRef<HTMLDivElement>(null);
-  const neighborEls = useRef<Record<string, HTMLDivElement | null>>({});
-  const stageWidth = useRef(0);
-  const stageBusy = useRef(false);
-  const pendingSettle = useRef<{ side: -1 | 0 | 1; target: number | null; ms: number } | null>(null);
+  const panelEls = useRef<Record<number, HTMLDivElement | null>>({});
+  const pillRef = useRef<HTMLSpanElement>(null);
   const activeSeasonRef = useRef(activeSeason);
   activeSeasonRef.current = activeSeason;
   const seasonNumbersRef = useRef(seasonNumbers);
   seasonNumbersRef.current = seasonNumbers;
-
-  const placePillRef = useRef<(season: number, ms: number) => void>(() => {});
-
-  const applyStageOffset = useCallback((offset: number, ms: number) => {
-    const step = stageWidth.current + SEASON_GAP;
-    const transition = ms ? `transform ${ms}ms cubic-bezier(0.22, 1, 0.36, 1)` : "none";
-    const place = (el: HTMLElement | null | undefined, x: number) => {
-      if (!el) return;
-      el.style.transition = transition;
-      el.style.transform = `translate3d(${x}px, 0, 0)`;
-    };
-    place(gridRef.current, offset);
-    for (const [side, el] of Object.entries(neighborEls.current)) place(el, Number(side) * step + offset);
-  }, []);
-
-  const beginStage = useCallback((neighbors: { season: number; side: -1 | 1 }[]) => {
-    if (stageBusy.current) return false;
-    const width = stageRef.current?.clientWidth ?? 0;
-    if (!width) return false;
-    stageWidth.current = width;
-    stageBusy.current = true;
-    setStage({ width, minHeight: gridRef.current?.offsetHeight ?? 0, neighbors });
-    return true;
-  }, []);
-
-  /** Glide to rest: side +1 = next season, -1 = previous season, 0 = stay on the current one */
-  const settleStage = useCallback(
-    (side: -1 | 0 | 1, target: number | null, ms: number) => {
-      setSettlingTo(target);
-      if (target === null) placePillRef.current(activeSeasonRef.current, ms);
-      applyStageOffset(-side * (stageWidth.current + SEASON_GAP), ms);
-      window.setTimeout(() => {
-        if (gridRef.current) {
-          gridRef.current.style.transition = "";
-          gridRef.current.style.transform = "";
-        }
-        if (target !== null) setActiveSeason(target);
-        setSettlingTo(null);
-        setStage(null);
-        stageBusy.current = false;
-      }, ms + 40);
-    },
-    [applyStageOffset]
-  );
-
-  // Keep the neighbouring seasons mounted (off screen) once the page has settled. Building them in the middle of a
-  // swipe is what makes the first swipe stutter.
-  const [warm, setWarm] = useState(false);
-  const [restWidth, setRestWidth] = useState(0);
-  useEffect(() => {
-    setWarm(false);
-    const w = window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    const wake = () => setWarm(true);
-    if (w.requestIdleCallback) {
-      const id = w.requestIdleCallback(wake, { timeout: 900 });
-      return () => w.cancelIdleCallback?.(id);
-    }
-    const id = window.setTimeout(wake, 500);
-    return () => window.clearTimeout(id);
-  }, [activeSeason]);
-  useLayoutEffect(() => {
-    const el = stageRef.current;
-    if (!el) return;
-    const measure = () => setRestWidth(el.clientWidth);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [seasonNumbers.length]);
-
-  // A neighbour that mounts in the middle of a drag must start where the finger already is, not at rest
-  const dragOffset = useRef(0);
-  useLayoutEffect(() => {
-    if (stage) applyStageOffset(dragOffset.current, 0);
-  }, [stage, applyStageOffset]);
-
-  // Once the neighbouring list is mounted at its starting position, start the glide
-  useLayoutEffect(() => {
-    const pending = pendingSettle.current;
-    if (!stage || !pending) return;
-    pendingSettle.current = null;
-    gridRef.current?.getBoundingClientRect(); // make sure the start position is painted first
-    settleStage(pending.side, pending.target, pending.ms);
-  }, [stage, settleStage]);
-
-  const changeSeason = useCallback(
-    (next: number) => {
-      const current = activeSeasonRef.current;
-      if (next === current || !seasonNumbersRef.current.includes(next)) return;
-      const side = next > current ? 1 : -1;
-      if (beginStage([{ season: next, side }])) pendingSettle.current = { side, target: next, ms: 700 };
-    },
-    [beginStage]
-  );
-  const goToSeason = useCallback(
-    (delta: number) => {
-      const idx = seasonNumbersRef.current.indexOf(activeSeasonRef.current);
-      const next = seasonNumbersRef.current[idx + delta];
-      if (idx === -1 || next === undefined) return;
-      changeSeason(next);
-    },
-    [changeSeason]
-  );
-  const goToSeasonRef = useRef(goToSeason);
-  goToSeasonRef.current = goToSeason;
-
+  const userScrolling = useRef(false);
+  const seasonKey = seasonNumbers.join(",");
   const episodesSectionRef = useRef<HTMLElement>(null);
-
-  // The highlighted pill behind the selected season tab glides to the new tab, and follows the finger while swiping
-  const pillRef = useRef<HTMLSpanElement>(null);
-  const placePill = useCallback((season: number, ms: number) => {
-    const pill = pillRef.current;
-    const tab = document.getElementById(`season-tab-${season}`);
-    if (!pill || !tab) return;
-    const ease = `${ms}ms cubic-bezier(0.22, 1, 0.36, 1)`;
-    pill.style.transition = ms ? `transform ${ease}, width ${ease}` : "none";
-    pill.style.width = `${tab.offsetWidth}px`;
-    pill.style.transform = `translateX(${tab.offsetLeft}px)`;
-  }, []);
-  placePillRef.current = placePill;
-  const shownSeason = settlingTo ?? activeSeason;
+  const shownSeason = activeSeason;
   const watchedSignature = seasonNumbers
     .map((n) => (episodesBySeason[n] || []).filter((e) => e.is_watched).length)
     .join(",");
-  const pillPlaced = useRef(false);
-  useLayoutEffect(() => {
-    placePill(shownSeason, pillPlaced.current ? 520 : 0);
-    pillPlaced.current = true;
-  }, [shownSeason, watchedSignature, placePill]);
 
-  // Tab sizes can change after the first paint (fonts loading, the screen being resized): keep the pill on its tab
-  const shownSeasonRef = useRef(shownSeason);
-  shownSeasonRef.current = shownSeason;
-  useEffect(() => {
-    const bar = pillRef.current?.parentElement;
-    if (!bar) return;
-    const sync = () => {
-      if (!stageBusy.current) placePill(shownSeasonRef.current, 0);
-    };
-    const observer = new ResizeObserver(sync);
-    observer.observe(bar);
-    bar.querySelectorAll("button").forEach((b) => observer.observe(b));
-    const frame = requestAnimationFrame(sync);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
-  }, [placePill, seasonNumbers.length]);
+  /** The strip is exactly as tall as the season being shown (the others are taller or shorter) */
+  const fitHeight = useCallback((season: number) => {
+    const stageEl = stageRef.current;
+    const panel = panelEls.current[season];
+    if (stageEl && panel) stageEl.style.height = `${panel.offsetHeight}px`;
+  }, []);
 
-  const seasonTabsMounted = useRef(false);
-  useEffect(() => {
-    // Keep the selected season's tab visible in the tab bar. Only the tab bar itself scrolls, sideways:
-    // scrollIntoView would also scroll the whole page / sheet vertically.
-    if (!seasonTabsMounted.current) {
-      seasonTabsMounted.current = true;
-      return;
+  /** The highlighted pill behind the season tabs; `position` is fractional while swiping (1.5 = halfway to the next) */
+  const placePill = useCallback((position: number) => {
+    const pill = pillRef.current;
+    const list = seasonNumbersRef.current;
+    if (!pill || list.length === 0) return;
+    const pos = Math.min(Math.max(position, 0), list.length - 1);
+    const lo = Math.floor(pos);
+    const hi = Math.min(list.length - 1, lo + 1);
+    const a = document.getElementById(`season-tab-${list[lo]}`);
+    const b = document.getElementById(`season-tab-${list[hi]}`);
+    if (!a || !b) return;
+    const f = pos - lo;
+    pill.style.transition = "none";
+    const width = a.offsetWidth + (b.offsetWidth - a.offsetWidth) * f;
+    const left = a.offsetLeft + (b.offsetLeft - a.offsetLeft) * f;
+    pill.style.width = `${width}px`;
+    pill.style.transform = `translateX(${left}px)`;
+    // On small screens not every tab fits: the tab bar keeps the highlighted tab centred, moving in step with the pill
+    const bar = pill.parentElement;
+    if (bar && bar.scrollWidth > bar.clientWidth) {
+      bar.scrollLeft = Math.min(Math.max(left + width / 2 - bar.clientWidth / 2, 0), bar.scrollWidth - bar.clientWidth);
     }
-    const tab = document.getElementById(`season-tab-${shownSeason}`);
-    const bar = tab?.parentElement;
-    if (!tab || !bar) return;
-    bar.scrollTo({ left: tab.offsetLeft - (bar.clientWidth - tab.offsetWidth) / 2, behavior: "smooth" });
-  }, [shownSeason]);
+  }, []);
 
-  useEffect(() => {
-    // Sideways wheel / trackpad scrolling over the episode list moves between seasons
-    const el = episodesSectionRef.current;
+  const scrollToIndex = useCallback((index: number, smooth: boolean) => {
+    const el = stageRef.current;
     if (!el) return;
-    let accumulated = 0;
-    let lockedUntil = 0;
-    const onWheel = (e: WheelEvent) => {
-      if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) * 1.2) return;
-      if ((e.target as Element | null)?.closest("[data-no-swipe]")) return;
-      e.preventDefault(); // also stops the browser's swipe-to-go-back
-      const now = Date.now();
-      if (now < lockedUntil) return;
-      accumulated += e.deltaX;
-      if (Math.abs(accumulated) >= 80) {
-        goToSeasonRef.current(accumulated > 0 ? 1 : -1);
-        accumulated = 0;
-        lockedUntil = now + 450;
+    const left = index * (el.clientWidth + SEASON_GAP);
+    if (smooth) animateScroll(el, left, 380);
+    else {
+      cancelScrollAnimation(el);
+      el.scrollTo({ left, behavior: "auto" });
+    }
+  }, []);
+
+  const changeSeason = useCallback(
+    (next: number) => {
+      const index = seasonNumbersRef.current.indexOf(next);
+      if (index !== -1) scrollToIndex(index, true);
+    },
+    [scrollToIndex]
+  );
+
+  // Follow the strip while it scrolls, and record the season it comes to rest on
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    let frame = 0;
+    let timer: number | undefined;
+    const nearestSeason = () => {
+      const list = seasonNumbersRef.current;
+      const step = el.clientWidth + SEASON_GAP;
+      if (!step || list.length === 0) return undefined;
+      return list[Math.min(list.length - 1, Math.max(0, Math.round(el.scrollLeft / step)))];
+    };
+    const follow = () => {
+      frame = 0;
+      const step = el.clientWidth + SEASON_GAP;
+      if (!step) return;
+      placePill(el.scrollLeft / step);
+      const nearest = nearestSeason();
+      if (nearest !== undefined) fitHeight(nearest);
+    };
+    const onScroll = () => {
+      userScrolling.current = true;
+      if (!frame) frame = requestAnimationFrame(follow);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        userScrolling.current = false;
+        const nearest = nearestSeason();
+        if (nearest !== undefined && nearest !== activeSeasonRef.current) setActiveSeason(nearest);
+      }, 50);
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+
+    // Trackpad / mouse (sideways wheel): the strip follows your fingers directly, just like a touch screen, and when
+    // you let go (or have clearly swiped) it glides to the next or previous season. A swipe can move at most one season
+    // from where it started, so long trackpad momentum can never carry it past that. Every deliberate swipe counts.
+    const maxIndex = () => Math.max(0, seasonNumbersRef.current.length - 1);
+    const stepPx = () => el.clientWidth + SEASON_GAP;
+    let settled: number | null = null; // the season the strip is on (or gliding to) between gestures
+    let base = 0; // the season this swipe started from
+    let active = false; // fingers are on the trackpad
+    let committed = false; // this swipe already chose its season; its momentum is ignored
+    let movedAt = 0;
+    let lastDir = 0;
+    let recent = 0; // running average of the size of recent wheel events
+    let endTimer: number | undefined;
+    const currentIndex = () => settled ?? Math.round(el.scrollLeft / stepPx());
+    const glideTo = (index: number, ms: number) => {
+      settled = index;
+      animateScroll(el, index * stepPx(), ms);
+    };
+    const commit = (dir: number) => {
+      const next = Math.min(maxIndex(), Math.max(0, base + dir));
+      committed = true;
+      movedAt = Date.now();
+      glideTo(next, 240);
+    };
+    const finishGesture = () => {
+      active = false;
+      if (committed) {
+        committed = false; // the swipe is over: the next one starts fresh
+        return;
       }
+      // Let go before it was clearly a swipe: any real movement still counts, a tiny nudge springs back
+      const moved = el.scrollLeft - base * stepPx();
+      if (Math.abs(moved) >= stepPx() * 0.06) commit(moved > 0 ? 1 : -1);
+      else glideTo(base, 180);
+      committed = false; // the swipe is over: the next one starts fresh
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) * 1.2) return; // mostly vertical: let the page scroll
+      e.preventDefault();
+      const now = Date.now();
+      const dir = Math.sign(e.deltaX);
+      const size = Math.abs(e.deltaX);
+
+      // A mouse's tilt wheel sends one big, isolated click: one click, one season
+      if (size >= 100 && !active) {
+        if (now - movedAt > 220) {
+          base = currentIndex();
+          commit(dir);
+        }
+        return;
+      }
+
+      // A fresh push while the previous swipe's momentum is still arriving counts as a new swipe
+      const freshPush = committed && now - movedAt > 300 && (dir !== lastDir || (size > 20 && size > recent * 3));
+      recent = recent * 0.7 + size * 0.3;
+      lastDir = dir;
+      if (committed && !freshPush) {
+        window.clearTimeout(endTimer);
+        endTimer = window.setTimeout(finishGesture, 140);
+        return;
+      }
+      if (!active || freshPush) {
+        active = true;
+        committed = false;
+        base = currentIndex();
+        cancelScrollAnimation(el);
+        el.style.scrollSnapType = "none";
+      }
+      window.clearTimeout(endTimer);
+      endTimer = window.setTimeout(finishGesture, 140);
+
+      const step = stepPx();
+      const lo = Math.max(0, base - 1) * step;
+      const hi = Math.min(maxIndex(), base + 1) * step;
+      el.scrollLeft = Math.min(hi, Math.max(lo, el.scrollLeft + e.deltaX));
+      const moved = el.scrollLeft - base * step;
+      if (Math.abs(moved) >= step * 0.18) commit(moved > 0 ? 1 : -1);
     };
     el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, [seasonNumbers.length]);
-
-  // Swiping left / right over the episodes: the lists follow the finger, then settle on release
-  useEffect(() => {
-    const el = episodesSectionRef.current;
-    if (!el) return;
-    const g = { mode: "idle" as "idle" | "undecided" | "drag" | "ignore", x0: 0, y0: 0, x: 0, lastX: 0, lastT: 0, v: 0 };
-    const adjacent = () => {
-      const list = seasonNumbersRef.current;
-      const idx = list.indexOf(activeSeasonRef.current);
-      return { prev: idx > 0 ? list[idx - 1] : null, next: idx >= 0 && idx < list.length - 1 ? list[idx + 1] : null };
-    };
-    const onStart = (e: TouchEvent) => {
-      const t = e.touches[0];
-      if (!t || stageBusy.current || (e.target as Element).closest("[data-no-swipe]")) {
-        g.mode = "ignore";
-        return;
-      }
-      g.mode = "undecided";
-      g.x0 = t.clientX;
-      g.y0 = t.clientY;
-      g.lastX = t.clientX;
-      g.lastT = performance.now();
-      g.v = 0;
-    };
-    const onMove = (e: TouchEvent) => {
-      const t = e.touches[0];
-      if (!t || g.mode === "idle" || g.mode === "ignore") return;
-      if (g.mode === "undecided") {
-        const dx = t.clientX - g.x0;
-        const dy = t.clientY - g.y0;
-        if (Math.max(Math.abs(dx), Math.abs(dy)) < 6) return;
-        const { prev, next } = adjacent();
-        const neighbors: { season: number; side: -1 | 1 }[] = [];
-        if (prev !== null) neighbors.push({ season: prev, side: -1 });
-        if (next !== null) neighbors.push({ season: next, side: 1 });
-        if (Math.abs(dx) > Math.abs(dy) * 1.2 && neighbors.length > 0 && beginStage(neighbors)) {
-          g.mode = "drag";
-          g.x0 = t.clientX; // start from zero so the lists do not jump
-          dragOffset.current = 0;
-        } else {
-          g.mode = "ignore";
-          return;
-        }
-      }
-      if (e.cancelable) e.preventDefault();
-      const { prev, next } = adjacent();
-      let x = t.clientX - g.x0;
-      if ((x > 0 && prev === null) || (x < 0 && next === null)) x *= 0.25; // nothing there: resist
-      g.x = x;
-      dragOffset.current = x;
-      const now = performance.now();
-      g.v = 0.7 * g.v + 0.3 * ((t.clientX - g.lastX) / Math.max(1, now - g.lastT));
-      g.lastX = t.clientX;
-      g.lastT = now;
-      applyStageOffset(x, 0);
-      // Slide the tab highlight between the two tabs in step with the swipe
-      const pill = pillRef.current;
-      const from = document.getElementById(`season-tab-${activeSeasonRef.current}`);
-      const toSeason = x < 0 ? next : prev;
-      const to = toSeason !== null ? document.getElementById(`season-tab-${toSeason}`) : null;
-      if (pill && from) {
-        const progress = Math.min(1, Math.abs(x) / (stageWidth.current + SEASON_GAP));
-        const left = to ? from.offsetLeft + (to.offsetLeft - from.offsetLeft) * progress : from.offsetLeft;
-        const width = to ? from.offsetWidth + (to.offsetWidth - from.offsetWidth) * progress : from.offsetWidth;
-        pill.style.transition = "none";
-        pill.style.width = `${width}px`;
-        pill.style.transform = `translateX(${left}px)`;
-      }
-    };
-    const onEnd = () => {
-      if (g.mode !== "drag") {
-        g.mode = "idle";
-        return;
-      }
-      g.mode = "idle";
-      dragOffset.current = 0;
-      const { prev, next } = adjacent();
-      const width = stageWidth.current;
-      const far = width * 0.25;
-      let side: -1 | 0 | 1 = 0;
-      if ((g.x < -far || (g.v < -0.45 && g.x < -20)) && next !== null) side = 1;
-      else if ((g.x > far || (g.v > 0.45 && g.x > 20)) && prev !== null) side = -1;
-      // Finish at roughly the speed of the swipe
-      const remaining = side === 0 ? Math.abs(g.x) : width + SEASON_GAP - Math.abs(g.x);
-      const ms = Math.round(Math.min(700, Math.max(260, remaining / Math.max(Math.abs(g.v), 0.45))));
-      settleStage(side, side === 1 ? next : side === -1 ? prev : null, ms);
-    };
-    el.addEventListener("touchstart", onStart, { passive: true });
-    el.addEventListener("touchmove", onMove, { passive: false });
-    el.addEventListener("touchend", onEnd);
-    el.addEventListener("touchcancel", onEnd);
+    const stopGlide = () => cancelScrollAnimation(el);
+    el.addEventListener("touchstart", stopGlide, { passive: true });
+    const clearTarget = window.setInterval(() => {
+      if (!userScrolling.current && !active) settled = null;
+    }, 100);
     return () => {
-      el.removeEventListener("touchstart", onStart);
-      el.removeEventListener("touchmove", onMove);
-      el.removeEventListener("touchend", onEnd);
-      el.removeEventListener("touchcancel", onEnd);
+      el.removeEventListener("scroll", onScroll);
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("touchstart", stopGlide);
+      window.clearInterval(clearTarget);
+      window.clearTimeout(endTimer);
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
     };
-  }, [seasonNumbers.length, beginStage, applyStageOffset, settleStage]);
+  }, [seasonKey, placePill, fitHeight]);
+
+  // Put the strip, its height and the pill on the selected season whenever it changes from somewhere else (first
+  // paint, another title, the season list changing). After a swipe they are already there, so nothing moves.
+  useLayoutEffect(() => {
+    const el = stageRef.current;
+    if (!el || userScrolling.current) return;
+    const index = seasonNumbersRef.current.indexOf(activeSeason);
+    if (index === -1) return;
+    if (Math.abs(el.scrollLeft - index * (el.clientWidth + SEASON_GAP)) > 2) scrollToIndex(index, false);
+    fitHeight(activeSeason);
+    placePill(index);
+  }, [activeSeason, seasonKey, watchedSignature, fitHeight, placePill, scrollToIndex]);
+
+  // Sizes can change after the first paint (resizing, fonts, images): keep the strip and pill on the selected season
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const sync = () => {
+      if (userScrolling.current) return;
+      const season = activeSeasonRef.current;
+      const index = seasonNumbersRef.current.indexOf(season);
+      if (index === -1) return;
+      if (Math.abs(el.scrollLeft - index * (el.clientWidth + SEASON_GAP)) > 2) scrollToIndex(index, false);
+      fitHeight(season);
+      placePill(index);
+    };
+    const observer = new ResizeObserver(sync);
+    observer.observe(el);
+    const bar = pillRef.current?.parentElement;
+    if (bar) {
+      observer.observe(bar);
+      bar.querySelectorAll("button").forEach((b) => observer.observe(b));
+    }
+    Object.values(panelEls.current).forEach((p) => p && observer.observe(p));
+    return () => observer.disconnect();
+  }, [seasonKey, fitHeight, placePill, scrollToIndex]);
 
   // ── Season summary (year, dates, runtime + TMDb score / synopsis) ──
   // Loaded for the selected season and the ones next to it, so a neighbour can slide in with its details already there.
@@ -793,13 +759,22 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
   const pad = "px-4 sm:px-6 lg:px-4";
 
   const seasonIdx = seasonNumbers.indexOf(activeSeason);
-  const adjacentNeighbors: { season: number; side: -1 | 1 }[] = [];
-  if (seasonIdx > 0) adjacentNeighbors.push({ season: seasonNumbers[seasonIdx - 1], side: -1 });
-  if (seasonIdx >= 0 && seasonIdx < seasonNumbers.length - 1) {
-    adjacentNeighbors.push({ season: seasonNumbers[seasonIdx + 1], side: 1 });
+  const hugeTitle = episodesState.length > 400;
+
+  // The earliest aired-but-unwatched episode (specials counted separately): every watched episode after it can offer
+  // "mark all previous episodes watched"
+  const episodeKey = (e: { season_number: number; episode_number: number }) => e.season_number * 100000 + e.episode_number;
+  let firstUnwatchedMain = Infinity;
+  let firstUnwatchedSpecial = Infinity;
+  for (const n of seasonNumbers) {
+    for (const e of episodesBySeason[n] || []) {
+      if (e.is_watched || !e.air_date || e.air_date > todayStr) continue;
+      if (e.season_number > 0) firstUnwatchedMain = Math.min(firstUnwatchedMain, episodeKey(e));
+      else firstUnwatchedSpecial = Math.min(firstUnwatchedSpecial, episodeKey(e));
+    }
   }
-  const renderNeighbors = stage ? stage.neighbors : warm && restWidth > 0 ? adjacentNeighbors : [];
-  const neighborWidth = stage?.width ?? restWidth;
+  const hasUnwatchedBefore = (e: { season_number: number; episode_number: number }) =>
+    (e.season_number > 0 ? firstUnwatchedMain : firstUnwatchedSpecial) < episodeKey(e);
 
   const markSeasonWatched = async () => {
     if (isMarkingSeason) return;
@@ -1094,7 +1069,7 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
                       key={sNum}
                       id={`season-tab-${sNum}`}
                       onClick={() => changeSeason(sNum)}
-                      className={`relative z-10 h-9 px-4 rounded-full text-xs font-semibold flex items-center gap-2 flex-shrink-0 border transition-colors duration-500 cursor-pointer ${
+                      className={`relative z-10 h-9 px-4 rounded-full text-xs font-semibold flex items-center gap-2 flex-shrink-0 border transition-colors duration-150 cursor-pointer ${
                         shownSeason === sNum
                           ? "bg-transparent border-transparent text-primary-foreground"
                           : "bg-foreground/[0.06] border-border/50 text-muted-foreground hover:text-foreground hover:bg-card-hover"
@@ -1157,61 +1132,40 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
             {/* Season details + episode list: the selected season plus its neighbours while sliding between seasons */}
             <div
               ref={stageRef}
-              className="relative"
-              style={{ overflowX: "clip", touchAction: "pan-y", minHeight: stage ? stage.minHeight : undefined }}
+              className="flex items-start overflow-x-auto overflow-y-hidden snap-x snap-mandatory overscroll-x-contain hide-scrollbar"
+              style={{ gap: SEASON_GAP }}
             >
-              {renderNeighbors.map((n) => (
-                <div
-                  key={`neighbor-${n.season}-${n.side}`}
-                  ref={(el) => {
-                    neighborEls.current[String(n.side)] = el;
-                  }}
-                  aria-hidden="true"
-                  className="absolute inset-x-0 top-0 pointer-events-none select-none will-change-transform"
-                  style={{ transform: `translate3d(${n.side * (neighborWidth + SEASON_GAP)}px, 0, 0)` }}
-                >
-                  <SeasonSummary
-                    seasonNumber={n.season}
-                    episodes={episodesBySeason[n.season] || []}
-                    runtime={item.runtime}
-                    info={seasonInfos[n.season] ?? null}
-                  />
-                  <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,22rem),1fr))] gap-3">
-                    {(episodesBySeason[n.season] || []).map((ep) => (
-                      <DetailEpisodeRow
-                        key={`neighbor-${item.id}-${ep.season_number}-${ep.episode_number}`}
-                        mediaId={item.id}
-                        episode={ep}
-                        onToggleEpisode={handleSingleEpisodeToggle}
-                        onMarkUpTo={stableMarkUpTo}
-                        onUpdate={refreshPage}
-                        disabled
-                      />
-                    ))}
+              {seasonNumbers.map((n) => {
+                const eps = episodesBySeason[n] || [];
+                // Huge titles only build the episode rows of the selected season and its neighbours
+                const showRows = !hugeTitle || Math.abs(seasonNumbers.indexOf(n) - seasonIdx) <= 1;
+                return (
+                  <div
+                    key={`season-${n}`}
+                    ref={(el) => {
+                      panelEls.current[n] = el;
+                    }}
+                    className="w-full flex-none snap-start snap-always"
+                  >
+                    <SeasonSummary seasonNumber={n} episodes={eps} runtime={item.runtime} info={seasonInfos[n] ?? null} />
+                    <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,22rem),1fr))] gap-3">
+                      {showRows &&
+                        eps.map((ep) => (
+                          <DetailEpisodeRow
+                            key={`${item.id}-${ep.season_number}-${ep.episode_number}`}
+                            mediaId={item.id}
+                            episode={ep}
+                            onToggleEpisode={handleSingleEpisodeToggle}
+                            onMarkUpTo={stableMarkUpTo}
+                            onUpdate={refreshPage}
+                            disabled={!isTracked}
+                            canMarkPrevious={ep.is_watched && hasUnwatchedBefore(ep)}
+                          />
+                        ))}
+                    </div>
                   </div>
-                </div>
-              ))}
-              <div key={activeSeason} ref={gridRef} className="will-change-transform">
-                <SeasonSummary
-                  seasonNumber={activeSeason}
-                  episodes={currentSeasonEpisodes}
-                  runtime={item.runtime}
-                  info={seasonInfos[activeSeason] ?? null}
-                />
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,22rem),1fr))] gap-3">
-                  {currentSeasonEpisodes.map((ep) => (
-                    <DetailEpisodeRow
-                      key={`${item.id}-${ep.season_number}-${ep.episode_number}`}
-                      mediaId={item.id}
-                      episode={ep}
-                      onToggleEpisode={handleSingleEpisodeToggle}
-                      onMarkUpTo={stableMarkUpTo}
-                      onUpdate={refreshPage}
-                      disabled={!isTracked}
-                    />
-                  ))}
-                </div>
-              </div>
+                );
+              })}
             </div>
           </section>
         )}
@@ -1548,6 +1502,8 @@ function DetailEpisodeRowBase({
   onMarkUpTo,
   onUpdate,
   disabled = false,
+  inert = false,
+  canMarkPrevious = false,
 }: {
   mediaId: number;
   episode: EpisodeWatchHistory;
@@ -1555,6 +1511,10 @@ function DetailEpisodeRowBase({
   onMarkUpTo?: (seasonNum: number, epNum: number) => void;
   onUpdate: () => void;
   disabled?: boolean;
+  /** Looks exactly like a normal row but ignores taps (used for the off-screen neighbouring seasons) */
+  inert?: boolean;
+  /** Some earlier aired episode is still unwatched, so a watched episode can offer "mark all previous watched" */
+  canMarkPrevious?: boolean;
 }) {
   const [isWatched, setIsWatched] = useState(episode.is_watched);
   const [isUpdating, setIsUpdating] = useState(false);
@@ -1629,6 +1589,8 @@ function DetailEpisodeRowBase({
 
   const today = new Date().toISOString().split("T")[0];
   const isAired = episode.air_date ? episode.air_date <= today : true;
+  // Right-click / long-press menu: always on an unwatched episode; on a watched one only if earlier episodes are still unwatched
+  const canMarkUpTo = Boolean(onMarkUpTo) && !disabled && isAired && (!isWatched || canMarkPrevious);
 
   const handleToggle = async () => {
     if (suppressClickRef.current) {
@@ -1683,16 +1645,16 @@ function DetailEpisodeRowBase({
       id={`episode-${episode.season_number}-${episode.episode_number}`}
       onClick={handleToggle}
       onContextMenu={(e) => {
-        if (disabled || !isAired || !onMarkUpTo || isWatched) return;
+        if (!canMarkUpTo) return;
         e.preventDefault();
         cancelLongPress();
         openMenu(e.clientX, e.clientY);
       }}
-      onTouchStart={onMarkUpTo && !disabled && isAired && !isWatched ? handleTouchStart : undefined}
+      onTouchStart={canMarkUpTo ? handleTouchStart : undefined}
       onTouchMove={handleTouchMove}
       onTouchEnd={cancelLongPress}
       onTouchCancel={cancelLongPress}
-      className={`group relative isolate min-h-[7.75rem] rounded-2xl border transition-colors flex items-stretch justify-between overflow-hidden [-webkit-touch-callout:none] ${disabled || !isAired ? "pointer-events-none select-none opacity-60" : "cursor-pointer select-none"
+      className={`group relative isolate min-h-[7.75rem] rounded-2xl border transition-colors flex items-stretch justify-between overflow-hidden [-webkit-touch-callout:none] ${disabled || !isAired ? "pointer-events-none select-none opacity-60" : inert ? "pointer-events-none select-none" : "cursor-pointer select-none"
         } ${isWatched
           ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/15"
           : "bg-card/90 border-border/40 hover:border-primary/40 hover:bg-card-hover text-foreground shadow-sm"
@@ -1811,7 +1773,11 @@ function DetailEpisodeRowBase({
               className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-transparent whitespace-nowrap text-xs font-semibold text-foreground/90 [@media(hover:hover)]:hover:text-foreground [@media(hover:hover)]:hover:bg-foreground/10 [@media(hover:hover)]:hover:border-border/40 active:bg-foreground/10 transition-colors cursor-pointer outline-none [-webkit-tap-highlight-color:transparent]"
             >
               <CheckCheck className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" />
-              <span>Mark all up to S{episode.season_number}E{episode.episode_number} watched</span>
+              <span>
+                {isWatched
+                  ? "Mark all previous episodes watched"
+                  : `Mark all up to S${episode.season_number}E${episode.episode_number} watched`}
+              </span>
             </button>
           </div>,
           document.body

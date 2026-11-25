@@ -293,7 +293,10 @@ async function fetchTmdbDetailsUncached(
           // When the counts differ the sources are structured differently (e.g. Re:Zero), and positional
           // matching would pull later seasons into earlier ones, so keep TMDb's numbering and only
           // borrow air dates from exact season/episode matches.
-          const alignByPosition = sortedTmdb.length === sortedTvmaze.length;
+          // Only do that when TMDb really has everything in one season block. For a show that TMDb already splits into
+          // seasons, TVMaze's own split (or a fuzzy title match to another show) must never add or rename seasons.
+          const tmdbSeasonCount = new Set(sortedTmdb.map((e) => e.season_number)).size;
+          const alignByPosition = sortedTmdb.length === sortedTvmaze.length && tmdbSeasonCount <= 1;
           episodes = sortedTmdb.map((tmdbEp, idx) => {
             const key = `${tmdbEp.season_number}-${tmdbEp.episode_number}`;
             const matchedTvmazeEp = alignByPosition

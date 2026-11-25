@@ -166,9 +166,12 @@ export function SearchBar({ large = false, className = "" }: SearchBarProps) {
           </div>
         ) : query ? (
           <button
+            // Keep focus in the input so pressing ESC never closes the phone keyboard, and open it if it was closed
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
               setQuery("");
               setIsOpen(false);
+              inputRef.current?.focus();
             }}
             className={`absolute ${large ? "right-4" : "right-3"} top-1/2 -translate-y-1/2 text-xs font-semibold text-muted-foreground hover:text-foreground px-2 py-1 rounded-lg bg-muted/40 transition-colors`}
           >

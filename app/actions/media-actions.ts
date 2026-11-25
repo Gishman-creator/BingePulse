@@ -269,10 +269,13 @@ export async function markEpisodesUpToAction(
     await client.execute({
       sql: `UPDATE user_watch_state
             SET last_watched_season = MAX(last_watched_season, ?),
-                last_watched_episode = CASE WHEN ? >= last_watched_season THEN ? ELSE last_watched_episode END,
+                last_watched_episode = CASE
+                  WHEN ? > last_watched_season THEN ?
+                  WHEN ? = last_watched_season THEN MAX(last_watched_episode, ?)
+                  ELSE last_watched_episode END,
                 updated_at = CURRENT_TIMESTAMP
             WHERE media_id = ?`,
-      args: [seasonNumber, seasonNumber, episodeNumber, mediaId],
+      args: [seasonNumber, seasonNumber, episodeNumber, seasonNumber, episodeNumber, mediaId],
     });
 
     revalidatePath("/");

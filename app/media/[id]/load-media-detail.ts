@@ -64,7 +64,8 @@ export async function loadMediaDetail(slug: string): Promise<MediaDetailData | n
       metacritic_rating: details.metacritic_rating || null,
       certification: details.certification || null,
       age_rating: details.age_rating || null,
-      episodes: (details.episodes || []).map((ep) => ({
+      // Episodes TMDb/TVMaze have not given an air date yet are placeholders: never list them (they created phantom seasons)
+      episodes: (details.episodes || []).filter((ep) => Boolean(ep.air_date)).map((ep) => ({
         ...ep,
         id: 0,
         media_id: mediaId,
@@ -79,7 +80,7 @@ export async function loadMediaDetail(slug: string): Promise<MediaDetailData | n
         updated_at: "",
       },
       watched_episodes_count: 0,
-      total_episodes_count: details.episodes ? details.episodes.length : 0,
+      total_episodes_count: details.episodes ? details.episodes.filter((ep) => Boolean(ep.air_date)).length : 0,
     };
   }
 
