@@ -129,7 +129,12 @@ export async function addMediaAction(tmdbId: number, mediaType: MediaType) {
   return { success: true, message: `Added "${details.title}" to BingePulse!`, id: mediaId };
 }
 
-export async function toggleMovieWatchedAction(mediaId: number) {
+/**
+ * Watch-state actions take the state the user's screen wants (`desired`) and compare it with what is really saved.
+ * If another device already changed it, nothing is written and STATE_CONFLICT is returned with the saved state,
+ * so a stale screen can never silently flip the other device's change back.
+ */
+export async function toggleMovieWatchedAction(mediaId: number, desired?: boolean) {
   const user = await getSessionUser();
   if (!user) {
     return { success: false, error: "AUTH_REQUIRED", message: "Please log in first to perform this action." };
@@ -158,7 +163,18 @@ export async function toggleMovieWatchedAction(mediaId: number) {
   }
 
   const current = media.is_movie_watched;
-  const newStatus = current && Number(current) === 1 ? 0 : 1;
+  const savedWatched = Boolean(current && Number(current) === 1);
+  if (desired !== undefined && savedWatched === desired) {
+    return {
+      success: false,
+      error: "STATE_CONFLICT",
+      is_watched: savedWatched,
+      message: savedWatched
+        ? `"${media.title}" is already marked as watched (updated on another device). Showing the latest.`
+        : `"${media.title}" is already marked as unwatched (updated on another device). Showing the latest.`,
+    };
+  }
+  const newStatus = savedWatched ? 0 : 1;
 
   await client.execute({
     sql: `UPDATE user_watch_state 
@@ -178,7 +194,8 @@ export async function toggleMovieWatchedAction(mediaId: number) {
 export async function toggleEpisodeWatchedAction(
   mediaId: number,
   seasonNumber: number,
-  episodeNumber: number
+  episodeNumber: number,
+  desired?: boolean
 ) {
   try {
     const user = await getSessionUser();
@@ -193,6 +210,9 @@ export async function toggleEpisodeWatchedAction(
     });
 
     const ep = epRes.rows[0];
+    if (!ep) {
+      return { success: false, error: "NOT_FOUND", message: "That episode no longer exists. Refreshing the list." };
+    }
     const today = new Date().toISOString().split("T")[0];
 
     // Check if trying to mark an un-aired episode as watched
@@ -204,14 +224,34 @@ export async function toggleEpisodeWatchedAction(
       };
     }
 
-    const newWatched = ep && Number(ep.is_watched) === 1 ? 0 : 1;
+    const savedWatched = Boolean(ep && Number(ep.is_watched) === 1);
+    if (desired !== undefined && savedWatched === desired) {
+      return {
+        success: false,
+        error: "STATE_CONFLICT",
+        is_watched: savedWatched,
+        message: savedWatched
+          ? `S${seasonNumber} E${episodeNumber} is already marked as watched (updated on another device). Showing the latest.`
+          : `S${seasonNumber} E${episodeNumber} is already marked as unwatched (updated on another device). Showing the latest.`,
+      };
+    }
+    const newWatched = savedWatched ? 0 : 1;
 
-    await client.execute({
-      sql: `UPDATE episode_watch_history 
-            SET is_watched = ? 
-            WHERE media_id = ? AND season_number = ? AND episode_number = ?`,
-      args: [newWatched, mediaId, seasonNumber, episodeNumber],
+    // Guarded write: only applies if the saved state is still what we just read, so two devices can't both "win"
+    const upd = await client.execute({
+      sql: `UPDATE episode_watch_history
+            SET is_watched = ?
+            WHERE media_id = ? AND season_number = ? AND episode_number = ? AND is_watched = ?`,
+      args: [newWatched, mediaId, seasonNumber, episodeNumber, savedWatched ? 1 : 0],
     });
+    if (Number(upd.rowsAffected || 0) === 0) {
+      return {
+        success: false,
+        error: "STATE_CONFLICT",
+        is_watched: !savedWatched,
+        message: `S${seasonNumber} E${episodeNumber} was just changed on another device. Showing the latest.`,
+      };
+    }
 
     // Update user_watch_state last watched season / episode if newly marked watched
     if (newWatched === 1) {
@@ -308,6 +348,19 @@ export async function markSeasonWatchedAction(mediaId: number, seasonNumber: num
 
     const unAiredCount = Number(unAiredRes.rows[0]?.count || 0);
 
+    // Nothing left to mark: another device (or an earlier tap) already did it
+    const pendingRes = await client.execute({
+      sql: "SELECT COUNT(*) as count FROM episode_watch_history WHERE media_id = ? AND season_number = ? AND is_watched = 0 AND air_date IS NOT NULL AND air_date <= ?",
+      args: [mediaId, seasonNumber, today],
+    });
+    if (Number(pendingRes.rows[0]?.count || 0) === 0) {
+      return {
+        success: false,
+        error: "STATE_CONFLICT",
+        message: `Season ${seasonNumber} is already fully watched (updated on another device). Showing the latest.`,
+      };
+    }
+
     // Mark only aired episodes in that season as watched
     await client.execute({
       sql: `UPDATE episode_watch_history
@@ -362,10 +415,17 @@ export async function deleteMediaAction(mediaId: number) {
     }
 
     const client = await ensureSchemaInitialized();
-    await client.execute({
+    const del = await client.execute({
       sql: "DELETE FROM media_items WHERE id = ?",
       args: [mediaId],
     });
+    if (Number(del.rowsAffected || 0) === 0) {
+      return {
+        success: false,
+        error: "STATE_CONFLICT",
+        message: "This title was already removed from your library (on another device).",
+      };
+    }
 
     revalidatePath("/");
     revalidatePath("/up-next");

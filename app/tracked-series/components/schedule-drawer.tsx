@@ -42,7 +42,9 @@ export function ScheduleDrawer({ series, isOpen, onClose }: ScheduleDrawerProps)
     setIsMarking(true);
     try {
       const res = await markSeasonWatchedAction(series.id, activeSeason);
-      if (!res.success) {
+      if (res.error === "STATE_CONFLICT") {
+        toast(res.message || "This season was already updated on another device.", { icon: "ℹ️" });
+      } else if (!res.success) {
         toast.error(
           res.error === "AUTH_REQUIRED"
             ? res.message || "Please log in to update watch status."

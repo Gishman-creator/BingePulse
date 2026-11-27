@@ -216,6 +216,19 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
     setEpisodesState(item.episodes || []);
   }, [item.episodes]);
 
+  // Coming back to this tab/app (e.g. after using another device) pulls the latest watch state
+  useEffect(() => {
+    if (!isTracked) return;
+    let last = Date.now();
+    const onVisible = () => {
+      if (document.visibilityState !== "visible" || Date.now() - last < 5000) return;
+      last = Date.now();
+      router.refresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [isTracked, router]);
+
   useEffect(() => {
     panel?.scrollRef.current?.scrollTo({ top: 0 });
   }, [item.id, panel]);
@@ -317,9 +330,15 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
       );
       return;
     }
-    const res = await toggleMovieWatchedAction(item.id);
+    const res = await toggleMovieWatchedAction(item.id, !isMovieWatched);
     if (res.error === "AUTH_REQUIRED") {
       toast.error(res.message || "Please log in to update watch status.");
+      return;
+    }
+    if (res.error === "STATE_CONFLICT") {
+      toast(res.message || "This title was already updated on another device.", { icon: "ℹ️" });
+      if (typeof res.is_watched === "boolean") setIsMovieWatched(res.is_watched);
+      router.refresh();
       return;
     }
     if (res.error || !res.success) {
@@ -344,8 +363,9 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
       setShowDeleteConfirm(false);
       return;
     }
-    if (res.success) {
-      toast.success(`Removed "${item.title}" from library.`);
+    if (res.success || res.error === "STATE_CONFLICT") {
+      if (res.success) toast.success(`Removed "${item.title}" from library.`);
+      else toast(res.message || "Already removed.", { icon: "ℹ️" });
       setShowDeleteConfirm(false);
       setIsDeleting(false);
       if (panel) {
@@ -747,8 +767,9 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
     }
   };
 
-  const totalEps = item.total_episodes_count || 0;
-  const watchedEps = item.watched_episodes_count || 0;
+  // Counted from the live episode list so the bar moves the instant an episode is ticked (no waiting on the server refresh)
+  const totalEps = episodesState.length;
+  const watchedEps = useMemo(() => episodesState.filter((e) => e.is_watched).length, [episodesState]);
   const progressPercent = totalEps > 0 ? Math.round((watchedEps / totalEps) * 100) : 0;
 
   const genreList = item.genres
@@ -804,6 +825,12 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
     if (res.error === "AUTH_REQUIRED") {
       setEpisodesState(previousEpisodes);
       toast.error(res.message || "Please log in to update watch status.");
+      return;
+    }
+    if (res.error === "STATE_CONFLICT") {
+      // Already done elsewhere: keep the optimistic "watched" look, tell the user and pull the latest data
+      toast(res.message || "This season was already updated on another device.", { icon: "ℹ️" });
+      router.refresh();
       return;
     }
     if (!res.success) {
@@ -1025,7 +1052,7 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
             </div>
             <div className="w-full h-2.5 rounded-full bg-muted/20 overflow-hidden">
               <div
-                className="h-full bg-gradient-to-r from-primary to-indigo-400 rounded-full transition-all duration-500"
+                className="h-full bg-gradient-to-r from-primary to-indigo-400 rounded-full transition-[width] duration-200 ease-out"
                 style={{ width: `${progressPercent}%` }}
               />
             </div>
@@ -1614,7 +1641,7 @@ function DetailEpisodeRowBase({
 
     let res: Awaited<ReturnType<typeof toggleEpisodeWatchedAction>>;
     try {
-      res = await toggleEpisodeWatchedAction(mediaId, episode.season_number, episode.episode_number);
+      res = await toggleEpisodeWatchedAction(mediaId, episode.season_number, episode.episode_number, nextWatched);
     } catch {
       setIsUpdating(false);
       toast.error("Unable to update episode watch status. Check your connection and try again.");
@@ -1628,6 +1655,15 @@ function DetailEpisodeRowBase({
       toast.error(res.message || "Please log in to update watch status.");
       setIsWatched(!nextWatched);
       if (onToggleEpisode) onToggleEpisode(episode.season_number, episode.episode_number, !nextWatched);
+      return;
+    }
+    if (res.error === "STATE_CONFLICT" || res.error === "NOT_FOUND") {
+      // Another device changed it first: show a notice, adopt the saved state and reload fresh data
+      toast(res.message || "This episode was already updated on another device.", { icon: "ℹ️" });
+      const saved = "is_watched" in res && typeof res.is_watched === "boolean" ? res.is_watched : !nextWatched;
+      setIsWatched(saved);
+      if (onToggleEpisode) onToggleEpisode(episode.season_number, episode.episode_number, saved);
+      onUpdate();
       return;
     }
     if (res.error || !res.success) {

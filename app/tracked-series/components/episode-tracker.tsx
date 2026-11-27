@@ -24,8 +24,11 @@ export function EpisodeTracker({ mediaId, episode }: EpisodeTrackerProps) {
     setIsWatched(newStatus);
     // Roll the checkmark back if the server does not accept the change (not logged in, error, network failure)
     try {
-      const res = await toggleEpisodeWatchedAction(mediaId, episode.season_number, episode.episode_number);
-      if (!res.success) {
+      const res = await toggleEpisodeWatchedAction(mediaId, episode.season_number, episode.episode_number, newStatus);
+      if (res.error === "STATE_CONFLICT" || res.error === "NOT_FOUND") {
+        toast(res.message || "This episode was already updated on another device.", { icon: "ℹ️" });
+        setIsWatched("is_watched" in res && typeof res.is_watched === "boolean" ? res.is_watched : !newStatus);
+      } else if (!res.success) {
         setIsWatched(!newStatus);
         toast.error(
           res.error === "AUTH_REQUIRED"
