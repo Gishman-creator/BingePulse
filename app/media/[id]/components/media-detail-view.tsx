@@ -1099,7 +1099,7 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
                       className={`relative z-10 h-9 px-4 rounded-full text-xs font-semibold flex items-center gap-2 flex-shrink-0 border transition-colors duration-150 cursor-pointer ${
                         shownSeason === sNum
                           ? "bg-transparent border-transparent text-primary-foreground"
-                          : "bg-foreground/[0.06] border-border/50 text-muted-foreground hover:text-foreground hover:bg-card-hover"
+                          : "bg-foreground/[0.06] border-border/50 text-muted-foreground hover:text-foreground hover:bg-foreground/[0.1]"
                       }`}
                     >
                       <span>{sNum === 0 ? "Specials" : `Season ${sNum}`}</span>

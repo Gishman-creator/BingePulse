@@ -34,6 +34,12 @@ export function SearchBar({ large = false, className = "" }: SearchBarProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   // The query the current results belong to, so Enter can tell stale results from fresh ones
   const resultsForRef = useRef("");
+  // Only the newest search may update the list; a slow older response must never replace it (that shuffles the
+  // list under the user's pointer / highlight)
+  const searchSeqRef = useRef(0);
+  // True once the user picked a row with the arrow keys: Enter then opens exactly that row, even if the
+  // list is about to be refreshed
+  const navigatedRef = useRef(false);
 
   const fetchResults = async (q: string): Promise<TmdbSearchResult[]> => {
     const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
@@ -44,25 +50,29 @@ export function SearchBar({ large = false, className = "" }: SearchBarProps) {
   useEffect(() => {
     const timer = setTimeout(async () => {
       const q = query.trim();
+      const seq = ++searchSeqRef.current;
       if (q.length >= 2) {
         setLoading(true);
         try {
           const found = await fetchResults(q);
+          if (seq !== searchSeqRef.current) return;
           resultsForRef.current = q;
+          navigatedRef.current = false;
           setResults(found);
           setActiveIndex(0);
         } catch (err) {
+          if (seq !== searchSeqRef.current) return;
           console.error("Search error:", err);
           resultsForRef.current = q;
           setResults([]);
-        } finally {
-          setLoading(false);
-          setIsOpen(true);
         }
+        setLoading(false);
+        setIsOpen(true);
       } else {
         resultsForRef.current = "";
         setResults([]);
         setIsOpen(false);
+        setLoading(false);
       }
     }, 300);
 
@@ -80,6 +90,9 @@ export function SearchBar({ large = false, className = "" }: SearchBarProps) {
   }, []);
 
   const selectResult = (item: TmdbSearchResult) => {
+    // Cancel any search still pending so it cannot reopen the list over the title
+    searchSeqRef.current++;
+    setLoading(false);
     openTitle(getMediaLink(item));
     setIsOpen(false);
     inputRef.current?.blur();
@@ -94,6 +107,7 @@ export function SearchBar({ large = false, className = "" }: SearchBarProps) {
       if (results.length === 0) return;
       e.preventDefault();
       setIsOpen(true);
+      navigatedRef.current = true;
       setActiveIndex((i) =>
         e.key === "ArrowDown" ? Math.min(results.length - 1, i + 1) : Math.max(0, i - 1)
       );
@@ -105,27 +119,31 @@ export function SearchBar({ large = false, className = "" }: SearchBarProps) {
     const q = query.trim();
     if (q.length < 2) return;
 
-    // Results are current: open the highlighted one (the first, unless the arrow keys moved it)
-    if (resultsForRef.current === q && results.length > 0) {
+    // Open the highlighted row (the first, unless the arrow keys moved it) when the results are current, or when the
+    // user already chose a row from the list on screen
+    if (results.length > 0 && (resultsForRef.current === q || navigatedRef.current)) {
       selectResult(results[Math.min(activeIndex, results.length - 1)]);
       return;
     }
 
     // Enter was pressed before the debounced search finished: search now, then open the first match
+    const seq = ++searchSeqRef.current;
     setLoading(true);
     try {
       const found = await fetchResults(q);
+      if (seq !== searchSeqRef.current) return;
       resultsForRef.current = q;
+      navigatedRef.current = false;
       setResults(found);
       setActiveIndex(0);
       if (found.length > 0) selectResult(found[0]);
       else setIsOpen(true);
     } catch (err) {
+      if (seq !== searchSeqRef.current) return;
       console.error("Search error:", err);
       setIsOpen(true);
-    } finally {
-      setLoading(false);
     }
+    setLoading(false);
   };
 
   const handleAdd = async (item: TmdbSearchResult) => {
