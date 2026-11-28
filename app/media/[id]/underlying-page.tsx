@@ -1,3 +1,4 @@
+import { UnderlyingViewProvider } from "@/app/components/title-panel/underlying-context";
 import HomeHubPage from "@/app/(home)/page";
 import UpNextPage from "@/app/up-next/page";
 import TrackedSeriesPage from "@/app/tracked-series/page";
@@ -7,7 +8,15 @@ import NotificationsPage from "@/app/notifications/page";
 import AdminPage from "@/app/admin/page";
 
 /** The page shown behind a title that was opened directly by URL (reload, shared link). */
-export function UnderlyingPage({ path }: { path: string | null }) {
+export function UnderlyingPage({ path, search = "" }: { path: string | null; search?: string }) {
+  return (
+    <UnderlyingViewProvider value={{ path: path ?? "/", search }}>
+      <Page path={path} />
+    </UnderlyingViewProvider>
+  );
+}
+
+function Page({ path }: { path: string | null }) {
   switch (path) {
     case "/up-next":
       return <UpNextPage />;

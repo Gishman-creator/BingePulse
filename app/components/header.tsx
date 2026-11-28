@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { parseUnderlying } from "@/app/components/title-panel/underlying-page";
+import { underlyingPath } from "@/app/components/title-panel/underlying-page";
 import {
   Flame,
   Tv,
@@ -33,7 +33,7 @@ export function Header({ counts, initialUser = null }: HeaderProps) {
   const lastPageRef = useRef<string | null>(null);
   if (!realPathname.startsWith("/media/")) lastPageRef.current = realPathname;
   useEffect(() => {
-    setReloadedFrom(parseUnderlying(new URLSearchParams(window.location.search).get("from")));
+    setReloadedFrom(underlyingPath(new URLSearchParams(window.location.search).get("from")));
   }, [realPathname]);
   const pathname = realPathname.startsWith("/media/") ? lastPageRef.current ?? reloadedFrom ?? "/" : realPathname;
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);

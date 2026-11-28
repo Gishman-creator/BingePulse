@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { getAllMediaWithState } from "@/lib/db";
 import { UnderlyingPage } from "@/app/media/[id]/underlying-page";
-import { parseUnderlying } from "@/app/components/title-panel/underlying-page";
+import { underlyingPath, underlyingSearch } from "@/app/components/title-panel/underlying-page";
 import { fetchTmdbDetails } from "@/lib/tmdb";
 import { MediaType } from "@/lib/types";
 import { slugify } from "@/lib/date-utils";
@@ -58,5 +58,6 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
 // rendered into the panel / bottom sheet by the @modal slot, so it looks the same as when opened from the app.
 export default async function MediaDetailPage({ searchParams }: { searchParams: Promise<{ from?: string | string[] }> }) {
   const { from } = await searchParams;
-  return <UnderlyingPage path={parseUnderlying(Array.isArray(from) ? from[0] : from)} />;
+  const value = Array.isArray(from) ? from[0] : from;
+  return <UnderlyingPage path={underlyingPath(value)} search={underlyingSearch(value)} />;
 }

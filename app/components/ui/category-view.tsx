@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { MediaWithWatchState } from "@/lib/types";
 import { MediaCard } from "@/app/components/ui/media-card";
+import { useUnderlyingView } from "@/app/components/title-panel/underlying-context";
 
 type IconName = "flame" | "tv" | "radar" | "check";
 type Accent = "amber" | "indigo" | "emerald" | "purple";
@@ -236,8 +237,20 @@ export function CategoryView({
   emptyTitle,
   emptyMessage,
 }: CategoryViewProps) {
-  const pathname = usePathname();
-  const searchParams = useSearchParams();
+  const livePathname = usePathname();
+  const liveSearchParams = useSearchParams();
+  // Behind a title that was opened directly by URL, the view state comes from the title URL's ?from=
+  const underlying = useUnderlyingView();
+  const underTitle = livePathname.startsWith("/media/");
+  // The page's own path (not the /media/... one) even while a title is open over it
+  const pagePathRef = useRef(livePathname);
+  if (!underTitle) pagePathRef.current = livePathname;
+  const pathname = underlying?.path ?? pagePathRef.current;
+  const searchParams = useMemo(
+    () => (underlying ? new URLSearchParams(underlying.search) : liveSearchParams),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [underlying?.path, underlying?.search, liveSearchParams]
+  );
 
   // View state lives in the URL (?view=…&page=…&q=…&type=…) so refresh and back navigation keep it
   const [query, setQuery] = useState(() => searchParams.get("q") ?? "");
@@ -301,12 +314,22 @@ export function CategoryView({
     if (typeFilter !== "all") params.set("type", typeFilter);
     const qs = params.toString();
     const url = qs ? `${pathname}?${qs}` : pathname;
-    if (url !== `${window.location.pathname}${window.location.search}`) {
+    if (underTitle) {
+      // A title is open over this page: keep the view in the title URL (?from=) so a reload brings it back
+      const next = `${livePathname}?from=${encodeURIComponent(url)}`;
+      if (next !== `${window.location.pathname}${window.location.search}`) {
+        window.history.replaceState(window.history.state, "", next);
+      }
+    } else if (url !== `${window.location.pathname}${window.location.search}`) {
       window.history.replaceState(window.history.state, "", url);
     }
-  }, [expandedKey, page, query, typeFilter, pathname]);
+  }, [expandedKey, page, query, typeFilter, pathname, underTitle, livePathname]);
 
-  useScrollRestoration(`${pathname}?${searchParams.toString()}`);
+  // Scroll positions are keyed by the page's own URL, which must not change while a title is open over it
+  const viewKey = `${pathname}?${searchParams.toString()}`;
+  const stableKeyRef = useRef(viewKey);
+  if (!underTitle || underlying) stableKeyRef.current = viewKey;
+  useScrollRestoration(stableKeyRef.current);
 
   const goToPage = (next: number) => {
     setPage(next);

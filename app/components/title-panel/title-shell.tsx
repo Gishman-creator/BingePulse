@@ -113,7 +113,7 @@ export function TitleShell({
     if (!sawOtherPageRef.current && pathnameRef.current.startsWith("/media/")) {
       // Opened directly by URL: the hub is already rendered behind the title, so just drop the title and fix the
       // URL in place. Navigating to "/" would load the hub a second time.
-      window.history.replaceState(null, "", underlyingRef.current || "/");
+      window.history.replaceState(null, "", readFrom() || underlyingRef.current || "/");
     } else {
       router.back();
     }
