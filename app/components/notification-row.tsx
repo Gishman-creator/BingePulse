@@ -1,6 +1,8 @@
 "use client";
 
+import { useCallback, useRef, useState } from "react";
 import {
+  Loader2,
   Bell,
   Calendar,
   CheckCheck,
@@ -21,8 +23,32 @@ const TYPE_META: Record<string, { label: string; icon: typeof Bell }> = {
   general: { label: "Update", icon: Bell },
 };
 
+/**
+ * Tracks which notification actions are in flight. `run(key, fn)` ignores a repeat of the same action while it is
+ * still running; `has(key)` drives spinners / disabled states. Keys: `row-<id>`, `read-all`, `clear-all`.
+ */
+export function usePending() {
+  const [keys, setKeys] = useState<ReadonlySet<string>>(new Set());
+  const live = useRef(new Set<string>());
+  const run = useCallback(async <T,>(key: string, fn: () => Promise<T>): Promise<T | undefined> => {
+    if (live.current.has(key)) return undefined;
+    live.current.add(key);
+    setKeys(new Set(live.current));
+    try {
+      return await fn();
+    } finally {
+      live.current.delete(key);
+      setKeys(new Set(live.current));
+    }
+  }, []);
+  const has = useCallback((key: string) => keys.has(key), [keys]);
+  return { run, has };
+}
+
 interface NotificationRowProps {
   notification: NotificationItem;
+  /** An action on this notification is running: show a spinner and ignore taps */
+  busy?: boolean;
   /** Tighter layout for the bell dropdown */
   compact?: boolean;
   onClick: (e: React.MouseEvent) => void;
@@ -35,6 +61,7 @@ interface NotificationRowProps {
 export function NotificationRow({
   notification: n,
   compact = false,
+  busy = false,
   onClick,
   onContextMenu,
   onTouchStart,
@@ -48,12 +75,13 @@ export function NotificationRow({
 
   return (
     <div
-      onClick={onClick}
+      onClick={busy ? undefined : onClick}
       onContextMenu={onContextMenu}
       onTouchStart={onTouchStart}
       onTouchMove={onTouchMove}
       onTouchEnd={onTouchEnd}
-      className={`group relative flex items-stretch select-none cursor-pointer overflow-hidden transition-colors ${
+      aria-busy={busy || undefined}
+      className={`group relative flex items-stretch select-none overflow-hidden transition-colors ${busy ? "cursor-progress" : "cursor-pointer"} ${
         compact
           ? `gap-3 min-h-[76px] hover:bg-background/70`
           : "gap-4 min-h-[92px] rounded-2xl border bg-card/60 border-border/60 hover:bg-card hover:border-border hover:shadow-sm"
@@ -74,6 +102,12 @@ export function NotificationRow({
           </div>
         )}
       </div>
+
+      {busy && (
+        <div className="absolute inset-0 z-10 flex items-center justify-end pr-4 bg-background/50 backdrop-blur-[1px]">
+          <Loader2 className="w-4 h-4 animate-spin text-primary" />
+        </div>
+      )}
 
       {/* Body */}
       <div className={`flex-1 min-w-0 flex flex-col justify-center gap-1 ${compact ? "py-3 pr-4" : "py-3.5 pr-4"}`}>

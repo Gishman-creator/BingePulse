@@ -28,6 +28,7 @@ import {
 import { createPortal } from "react-dom";
 import {
   NotificationRow,
+  usePending,
   NotificationContextMenu,
   NotificationContextMenuState,
 } from "@/app/components/notification-row";
@@ -47,6 +48,7 @@ export function NotificationCenter() {
   const [isOpen, setIsOpen] = useState(false);
   const { notifications, isLoading, setNotifications, refresh } = useNotifications();
   const [isSyncing, setIsSyncing] = useState(false);
+  const { run, has } = usePending();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isMounted, setIsMounted] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -334,8 +336,9 @@ export function NotificationCenter() {
   const handleMenuToggleRead = async (n: NotificationItem) => {
     setContextMenu(null);
     if (n.is_read) {
-      const res = await markNotificationUnreadAction(n.id);
-      if (res && !res.success) {
+      const res = await run(`row-${n.id}`, () => markNotificationUnreadAction(n.id));
+      if (!res) return;
+      if (!res.success) {
         toast.error(res.message || "Please log in to manage notifications.");
         return;
       }
@@ -351,8 +354,9 @@ export function NotificationCenter() {
 
   const handleMenuDelete = async (n: NotificationItem) => {
     setContextMenu(null);
-    const res = await deleteNotificationAction(n.id);
-    if (res && !res.success) {
+    const res = await run(`row-${n.id}`, () => deleteNotificationAction(n.id));
+    if (!res) return;
+    if (!res.success) {
       toast.error(res.message || "Please log in to manage notifications.");
       return;
     }
@@ -364,8 +368,9 @@ export function NotificationCenter() {
   };
 
   const handleMarkRead = async (id: number): Promise<boolean> => {
-    const res = await markNotificationReadAction(id);
-    if (res && !res.success) {
+    const res = await run(`row-${id}`, () => markNotificationReadAction(id));
+    if (!res) return false;
+    if (!res.success) {
       toast.error(res.message || "Please log in to manage notifications.");
       return false;
     }
@@ -392,8 +397,9 @@ export function NotificationCenter() {
   };
 
   const handleMarkAllRead = async () => {
-    const res = await markAllNotificationsReadAction();
-    if (res && !res.success) {
+    const res = await run("read-all", () => markAllNotificationsReadAction());
+    if (!res) return;
+    if (!res.success) {
       toast.error(res.message || "Please log in to manage notifications.");
       return;
     }
@@ -404,8 +410,9 @@ export function NotificationCenter() {
   };
 
   const handleClearAll = async () => {
-    const res = await clearAllNotificationsAction();
-    if (res && !res.success) {
+    const res = await run("clear-all", () => clearAllNotificationsAction());
+    if (!res) return;
+    if (!res.success) {
       toast.error(res.message || "Please log in to manage notifications.");
       return;
     }
@@ -513,9 +520,10 @@ export function NotificationCenter() {
                       <TooltipTrigger asChild>
                         <button
                           onClick={handleMarkAllRead}
-                          className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                          disabled={has("read-all") || has("clear-all")}
+                          className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-progress"
                         >
-                          <CheckCheck className="w-3.5 h-3.5" />
+                          {has("read-all") ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCheck className="w-3.5 h-3.5" />}
                         </button>
                       </TooltipTrigger>
                       <TooltipContent side="bottom">Mark all as read</TooltipContent>
@@ -525,9 +533,10 @@ export function NotificationCenter() {
                       <TooltipTrigger asChild>
                         <button
                           onClick={handleClearAll}
-                          className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                          disabled={has("read-all") || has("clear-all")}
+                          className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-progress"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          {has("clear-all") ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
                         </button>
                       </TooltipTrigger>
                       <TooltipContent side="bottom">Clear all</TooltipContent>
@@ -564,6 +573,7 @@ export function NotificationCenter() {
                 <NotificationRow
                   key={n.id}
                   notification={n}
+                  busy={has(`row-${n.id}`)}
                   compact
                   onClick={(e) => {
                     if (blockNextClickRef.current) {

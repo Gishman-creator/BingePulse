@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { X, Loader2 } from "lucide-react";
 
 interface ConfirmDialogProps {
@@ -34,9 +35,14 @@ export function ConfirmDialog({
     };
   }, [isOpen]);
 
-  if (!isOpen) return null;
+  // Rendered straight into <body>: inside the title sheet (which is moved with a CSS transform) a "fixed" dialog
+  // would only cover the sheet, not the whole screen
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
 
-  return (
+  if (!isOpen || !mounted) return null;
+
+  return createPortal(
     <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
       {/* Backdrop overlay with reduced subtle blur */}
       <div
@@ -85,6 +91,7 @@ export function ConfirmDialog({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

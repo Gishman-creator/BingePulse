@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { getAllMediaWithState } from "@/lib/db";
-import HomeHubPage from "@/app/(home)/page";
+import { UnderlyingPage } from "@/app/media/[id]/underlying-page";
+import { parseUnderlying } from "@/app/components/title-panel/underlying-page";
 import { fetchTmdbDetails } from "@/lib/tmdb";
 import { MediaType } from "@/lib/types";
 import { slugify } from "@/lib/date-utils";
@@ -53,8 +54,9 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   };
 }
 
-// A /media/<slug> URL opened directly (reload, shared link) shows the hub underneath; the title itself is
+// A /media/<slug> URL opened directly (reload, shared link) shows the page it was opened from (?from=) underneath, the hub by default; the title itself is
 // rendered into the panel / bottom sheet by the @modal slot, so it looks the same as when opened from the app.
-export default function MediaDetailPage() {
-  return <HomeHubPage />;
+export default async function MediaDetailPage({ searchParams }: { searchParams: Promise<{ from?: string | string[] }> }) {
+  const { from } = await searchParams;
+  return <UnderlyingPage path={parseUnderlying(Array.isArray(from) ? from[0] : from)} />;
 }

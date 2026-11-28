@@ -28,6 +28,7 @@ import {
 } from "@/app/components/ui/tooltip";
 import {
   NotificationRow,
+  usePending,
   NotificationContextMenu,
   NotificationContextMenuState,
 } from "@/app/components/notification-row";
@@ -51,6 +52,7 @@ export function NotificationsPanel({
   const router = useRouter();
   const { notifications, isLoading, setNotifications } = useNotifications();
   const [isSyncing, setIsSyncing] = useState(false);
+  const { run, has } = usePending();
 
   const unreadCount = notifications.filter((n) => !n.is_read).length;
 
@@ -216,8 +218,9 @@ export function NotificationsPanel({
   const handleMenuToggleRead = async (n: NotificationItem) => {
     setContextMenu(null);
     if (n.is_read) {
-      const res = await markNotificationUnreadAction(n.id);
-      if (res && !res.success) {
+      const res = await run(`row-${n.id}`, () => markNotificationUnreadAction(n.id));
+      if (!res) return;
+      if (!res.success) {
         toast.error(res.message || "Please log in to manage notifications.");
         return;
       }
@@ -233,8 +236,9 @@ export function NotificationsPanel({
 
   const handleMenuDelete = async (n: NotificationItem) => {
     setContextMenu(null);
-    const res = await deleteNotificationAction(n.id);
-    if (res && !res.success) {
+    const res = await run(`row-${n.id}`, () => deleteNotificationAction(n.id));
+    if (!res) return;
+    if (!res.success) {
       toast.error(res.message || "Please log in to manage notifications.");
       return;
     }
@@ -246,8 +250,9 @@ export function NotificationsPanel({
   };
 
   const handleMarkRead = async (id: number): Promise<boolean> => {
-    const res = await markNotificationReadAction(id);
-    if (res && !res.success) {
+    const res = await run(`row-${id}`, () => markNotificationReadAction(id));
+    if (!res) return false;
+    if (!res.success) {
       toast.error(res.message || "Please log in to manage notifications.");
       return false;
     }
@@ -274,8 +279,9 @@ export function NotificationsPanel({
   };
 
   const handleMarkAllRead = async () => {
-    const res = await markAllNotificationsReadAction();
-    if (res && !res.success) {
+    const res = await run("read-all", () => markAllNotificationsReadAction());
+    if (!res) return;
+    if (!res.success) {
       toast.error(res.message || "Please log in to manage notifications.");
       return;
     }
@@ -286,8 +292,9 @@ export function NotificationsPanel({
   };
 
   const handleClearAll = async () => {
-    const res = await clearAllNotificationsAction();
-    if (res && !res.success) {
+    const res = await run("clear-all", () => clearAllNotificationsAction());
+    if (!res) return;
+    if (!res.success) {
       toast.error(res.message || "Please log in to manage notifications.");
       return;
     }
@@ -353,7 +360,7 @@ export function NotificationsPanel({
                 <button
                   onClick={handleManualSync}
                   disabled={isSyncing}
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-card/60 hover:bg-card border border-border/60 hover:border-border text-xs font-semibold text-muted-foreground hover:text-foreground transition-all shadow-sm cursor-pointer"
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-card/60 hover:bg-card border border-border/60 hover:border-border text-xs font-semibold text-muted-foreground hover:text-foreground transition-all shadow-sm cursor-pointer disabled:opacity-60 disabled:cursor-progress"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? "animate-spin" : ""}`} />
                   <span>Sync Updates</span>
@@ -368,9 +375,10 @@ export function NotificationsPanel({
                   <TooltipTrigger asChild>
                     <button
                       onClick={handleMarkAllRead}
-                      className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-card/60 hover:bg-card border border-border/60 hover:border-border text-xs font-semibold text-muted-foreground hover:text-foreground transition-all shadow-sm cursor-pointer"
+                      disabled={has("read-all") || has("clear-all")}
+                      className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-card/60 hover:bg-card border border-border/60 hover:border-border text-xs font-semibold text-muted-foreground hover:text-foreground transition-all shadow-sm cursor-pointer disabled:opacity-60 disabled:cursor-progress"
                     >
-                      <CheckCheck className="w-3.5 h-3.5" />
+                      {has("read-all") ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCheck className="w-3.5 h-3.5" />}
                       <span>Mark All Read</span>
                     </button>
                   </TooltipTrigger>
@@ -381,9 +389,10 @@ export function NotificationsPanel({
                   <TooltipTrigger asChild>
                     <button
                       onClick={handleClearAll}
-                      className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-card/60 hover:bg-rose-500/10 border border-border/60 hover:border-rose-500/30 text-xs font-semibold text-muted-foreground hover:text-rose-500 transition-all shadow-sm cursor-pointer"
+                      disabled={has("read-all") || has("clear-all")}
+                      className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-card/60 hover:bg-rose-500/10 border border-border/60 hover:border-rose-500/30 text-xs font-semibold text-muted-foreground hover:text-rose-500 transition-all shadow-sm cursor-pointer disabled:opacity-60 disabled:cursor-progress"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      {has("clear-all") ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
                       <span>Clear All</span>
                     </button>
                   </TooltipTrigger>
@@ -428,6 +437,7 @@ export function NotificationsPanel({
             <NotificationRow
               key={n.id}
               notification={n}
+              busy={has(`row-${n.id}`)}
               onClick={(e) => {
                 if (blockNextClickRef.current) {
                   e.preventDefault();

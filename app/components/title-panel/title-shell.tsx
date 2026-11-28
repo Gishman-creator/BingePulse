@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { parseUnderlying } from "./underlying-page";
 import { TitlePanelContext, type TitlePanelValue } from "./title-panel-context";
 
 const DESKTOP_QUERY = "(min-width: 1024px)";
@@ -40,11 +41,25 @@ export function TitleShell({
   // Opened straight from a /media/... URL (reload, shared link): there is no earlier page of ours in history
   const sawOtherPageRef = useRef(false);
   if (!pathname.startsWith("/media/")) sawOtherPageRef.current = true;
+  const searchParams = useSearchParams();
+  const fromParam = parseUnderlying(searchParams.get("from"));
+  // The page showing behind the title. Kept in the title URL (?from=) so a reload brings the same page back.
+  const underlyingRef = useRef<string | null>(null);
+  if (!pathname.startsWith("/media/")) underlyingRef.current = pathname;
+  else if (fromParam) underlyingRef.current = fromParam;
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
   // The panel only ever shows a title. Whatever the modal slot still holds (it can be stale after the URL was
   // changed in place), it is not rendered unless the URL is a title URL.
   const showTitle = pathname.startsWith("/media/");
+  // Make sure every title URL records the page behind it, however the title was opened (card, search, notification)
+  useEffect(() => {
+    if (!showTitle || fromParam) return;
+    const under = underlyingRef.current;
+    if (!under || under === "/") return;
+    window.history.replaceState(window.history.state, "", `${pathname}?from=${encodeURIComponent(under)}`);
+  }, [showTitle, fromParam, pathname]);
+
   const [open, setOpen] = useState(false);
   const [snap, setSnap] = useState<"mid" | "full">("mid");
 
@@ -93,7 +108,7 @@ export function TitleShell({
     if (!sawOtherPageRef.current && pathnameRef.current.startsWith("/media/")) {
       // Opened directly by URL: the hub is already rendered behind the title, so just drop the title and fix the
       // URL in place. Navigating to "/" would load the hub a second time.
-      window.history.replaceState(null, "", "/");
+      window.history.replaceState(null, "", underlyingRef.current || "/");
     } else {
       router.back();
     }
