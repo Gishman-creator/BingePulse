@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
-import { usePathname, useSearchParams } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { parseUnderlying } from "@/app/components/title-panel/underlying-page";
 import {
   Flame,
@@ -28,9 +28,14 @@ interface HeaderProps {
 
 export function Header({ counts, initialUser = null }: HeaderProps) {
   const realPathname = usePathname();
-  const searchParams = useSearchParams();
-  // While a title is open, highlight the page it was opened from (carried in ?from=)
-  const pathname = realPathname.startsWith("/media/") ? parseUnderlying(searchParams.get("from")) ?? "/" : realPathname;
+  // While a title is open, highlight the page it was opened from (the last page seen, or ?from= after a reload)
+  const [reloadedFrom, setReloadedFrom] = useState<string | null>(null);
+  const lastPageRef = useRef<string | null>(null);
+  if (!realPathname.startsWith("/media/")) lastPageRef.current = realPathname;
+  useEffect(() => {
+    setReloadedFrom(parseUnderlying(new URLSearchParams(window.location.search).get("from")));
+  }, [realPathname]);
+  const pathname = realPathname.startsWith("/media/") ? lastPageRef.current ?? reloadedFrom ?? "/" : realPathname;
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const mobileMenuRef = useRef<HTMLDivElement>(null);
   const mobileButtonRef = useRef<HTMLButtonElement>(null);

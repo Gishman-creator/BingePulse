@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { parseUnderlying } from "./underlying-page";
 import { TitlePanelContext, type TitlePanelValue } from "./title-panel-context";
 
@@ -41,12 +41,16 @@ export function TitleShell({
   // Opened straight from a /media/... URL (reload, shared link): there is no earlier page of ours in history
   const sawOtherPageRef = useRef(false);
   if (!pathname.startsWith("/media/")) sawOtherPageRef.current = true;
-  const searchParams = useSearchParams();
-  const fromParam = parseUnderlying(searchParams.get("from"));
+  // Read from the live URL (not useSearchParams, which would force the whole app out of static prerendering)
+  const readFrom = () =>
+    typeof window === "undefined" ? null : parseUnderlying(new URLSearchParams(window.location.search).get("from"));
   // The page showing behind the title. Kept in the title URL (?from=) so a reload brings the same page back.
   const underlyingRef = useRef<string | null>(null);
   if (!pathname.startsWith("/media/")) underlyingRef.current = pathname;
-  else if (fromParam) underlyingRef.current = fromParam;
+  else {
+    const fromParam = readFrom();
+    if (fromParam) underlyingRef.current = fromParam;
+  }
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
   // The panel only ever shows a title. Whatever the modal slot still holds (it can be stale after the URL was
@@ -54,11 +58,12 @@ export function TitleShell({
   const showTitle = pathname.startsWith("/media/");
   // Make sure every title URL records the page behind it, however the title was opened (card, search, notification)
   useEffect(() => {
-    if (!showTitle || fromParam) return;
+    if (!showTitle || readFrom()) return;
     const under = underlyingRef.current;
     if (!under || under === "/") return;
     window.history.replaceState(window.history.state, "", `${pathname}?from=${encodeURIComponent(under)}`);
-  }, [showTitle, fromParam, pathname]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showTitle, pathname]);
 
   const [open, setOpen] = useState(false);
   const [snap, setSnap] = useState<"mid" | "full">("mid");
