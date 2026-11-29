@@ -202,7 +202,7 @@ export function NotificationsPanel({
   const handleMenuOpen = (n: NotificationItem) => {
     setContextMenu(null);
     if (!n.is_read) {
-      handleMarkRead(n.id);
+      void handleMarkRead(n.id);
     }
     if (n.media_id) {
       const link = getMediaLink({
@@ -218,10 +218,9 @@ export function NotificationsPanel({
   const handleMenuToggleRead = async (n: NotificationItem) => {
     setContextMenu(null);
     if (n.is_read) {
-      void syncRead(n.id, false);
-      toast.success("Marked as unread");
+      if (await syncRead(n.id, false)) toast.success("Marked as unread");
     } else {
-      if (handleMarkRead(n.id)) toast.success("Marked as read");
+      if (await handleMarkRead(n.id)) toast.success("Marked as read");
     }
   };
 
@@ -240,30 +239,31 @@ export function NotificationsPanel({
     toast.success("Notification deleted");
   };
 
-  // Read / unread are instant: the row flips straight away and only rolls back if the server refuses
+  // Read / unread wait for the server: the card shows a skeleton meanwhile and only flips once it is saved
   const setRead = (id: number, is_read: boolean) =>
     setNotifications((prev) => prev.map((item) => (item.id === id ? { ...item, is_read } : item)));
 
-  const syncRead = async (id: number, is_read: boolean) => {
+  const syncRead = async (id: number, is_read: boolean): Promise<boolean> => {
+    const ok = await run(`row-${id}`, async () => {
+      try {
+        const res = await (is_read ? markNotificationReadAction(id) : markNotificationUnreadAction(id));
+        if (res.success) return true;
+        toast.error(res.message || "Please log in to manage notifications.");
+      } catch {
+        toast.error("Unable to update the notification. Check your connection and try again.");
+      }
+      return false;
+    });
+    if (!ok) return false;
     setRead(id, is_read);
-    try {
-      const res = await (is_read ? markNotificationReadAction(id) : markNotificationUnreadAction(id));
-      if (res.success) return;
-      toast.error(res.message || "Please log in to manage notifications.");
-    } catch {
-      toast.error("Unable to update the notification. Check your connection and try again.");
-    }
-    setRead(id, !is_read);
-  };
-
-  const handleMarkRead = (id: number): boolean => {
-    void syncRead(id, true);
     return true;
   };
 
+  const handleMarkRead = (id: number) => syncRead(id, true);
+
   const handleNotificationClick = async (n: NotificationItem) => {
     if (!n.is_read) {
-      handleMarkRead(n.id);
+      void handleMarkRead(n.id);
     }
     if (n.media_id) {
       const link = getMediaLink({
