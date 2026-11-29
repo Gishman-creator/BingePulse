@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { MediaWithWatchState } from "@/lib/types";
 import { MediaCard } from "@/app/components/ui/media-card";
+import { setUnderlyingFrom } from "@/app/components/title-panel/underlying-page";
 import { useUnderlyingView } from "@/app/components/title-panel/underlying-context";
 
 type IconName = "flame" | "tv" | "radar" | "check";
@@ -314,6 +315,7 @@ export function CategoryView({
     if (typeFilter !== "all") params.set("type", typeFilter);
     const qs = params.toString();
     const url = qs ? `${pathname}?${qs}` : pathname;
+    setUnderlyingFrom(url);
     if (underTitle) {
       // A title is open over this page: keep the view in the title URL (?from=) so a reload brings it back
       const next = `${livePathname}?from=${encodeURIComponent(url)}`;

@@ -31,3 +31,12 @@ export function underlyingSearch(from: string | null | undefined): string {
   const parsed = parseUnderlying(from);
   return parsed?.includes("?") ? parsed.split("?")[1] : "";
 }
+
+// The page (with its view state) currently behind / last behind a title, kept up to date by the shell and the list views
+let currentUnderlying: string | null = null;
+export function setUnderlyingFrom(value: string | null) {
+  currentUnderlying = value;
+}
+export function getUnderlyingFrom() {
+  return currentUnderlying;
+}

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { parseUnderlying } from "./underlying-page";
+import { getUnderlyingFrom, parseUnderlying, setUnderlyingFrom, underlyingPath } from "./underlying-page";
 import { TitlePanelContext, type TitlePanelValue } from "./title-panel-context";
 
 const DESKTOP_QUERY = "(min-width: 1024px)";
@@ -46,10 +46,16 @@ export function TitleShell({
     typeof window === "undefined" ? null : parseUnderlying(new URLSearchParams(window.location.search).get("from"));
   // The page showing behind the title. Kept in the title URL (?from=) so a reload brings the same page back.
   const underlyingRef = useRef<string | null>(null);
-  if (!pathname.startsWith("/media/")) underlyingRef.current = pathname;
-  else {
+  if (!pathname.startsWith("/media/")) {
+    underlyingRef.current = pathname;
+    // Keep a richer value (with the list's view state) that a list view already stored for this same page
+    if (underlyingPath(getUnderlyingFrom()) !== pathname) setUnderlyingFrom(pathname);
+  } else {
     const fromParam = readFrom();
-    if (fromParam) underlyingRef.current = fromParam;
+    if (fromParam) {
+      underlyingRef.current = fromParam;
+      setUnderlyingFrom(fromParam);
+    }
   }
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
@@ -64,6 +70,38 @@ export function TitleShell({
     window.history.replaceState(window.history.state, "", `${pathname}?from=${encodeURIComponent(under)}`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showTitle, pathname]);
+
+  // Next's router writes the plain title URL again once a navigation finishes (later on a slow server, i.e. in
+  // production), wiping ?from=. Put it back whenever that happens.
+  useEffect(() => {
+    const original = { push: window.history.pushState, replace: window.history.replaceState };
+    const ensureFrom = () => {
+      if (!window.location.pathname.startsWith("/media/")) return;
+      if (new URLSearchParams(window.location.search).has("from")) return;
+      const under = getUnderlyingFrom();
+      if (!under || under === "/") return;
+      original.replace.call(
+        window.history,
+        window.history.state,
+        "",
+        `${window.location.pathname}?from=${encodeURIComponent(under)}`
+      );
+    };
+    const wrap = (method: "pushState" | "replaceState") => {
+      const fn = window.history[method];
+      window.history[method] = function (this: History, ...args: Parameters<History["pushState"]>) {
+        const result = fn.apply(this, args);
+        ensureFrom();
+        return result;
+      };
+    };
+    wrap("pushState");
+    wrap("replaceState");
+    return () => {
+      window.history.pushState = original.push;
+      window.history.replaceState = original.replace;
+    };
+  }, []);
 
   const [open, setOpen] = useState(false);
   const [snap, setSnap] = useState<"mid" | "full">("mid");
