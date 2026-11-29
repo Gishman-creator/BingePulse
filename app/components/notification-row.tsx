@@ -139,6 +139,35 @@ export function NotificationRow({
   );
 }
 
+/** Placeholder card with the same layout as NotificationRow, shown while notifications load. */
+export function NotificationSkeleton({ compact = false, index = 0 }: { compact?: boolean; index?: number }) {
+  // Vary the text widths a little so a stack of skeletons does not look like one repeated block
+  const titleWidth = ["w-3/5", "w-2/5", "w-1/2", "w-2/3"][index % 4];
+  const messageWidth = ["w-11/12", "w-4/5", "w-full", "w-3/4"][index % 4];
+  return (
+    <div
+      aria-hidden="true"
+      className={`relative flex items-stretch overflow-hidden animate-pulse ${
+        compact ? "gap-3 min-h-[76px]" : "gap-4 min-h-[92px] rounded-2xl border bg-card/60 border-border/60"
+      }`}
+    >
+      <div className={`flex-shrink-0 self-stretch bg-muted/60 border-r border-border/40 ${compact ? "w-[4.5rem]" : "w-16 sm:w-20"}`} />
+      <div className={`flex-1 min-w-0 flex flex-col justify-center gap-2 ${compact ? "py-3 pr-4" : "py-3.5 pr-4"}`}>
+        <div className="flex items-center gap-1.5">
+          <div className="h-3 w-3 rounded bg-muted/60" />
+          <div className="h-2.5 w-16 rounded bg-muted/60" />
+          <div className="h-2.5 w-10 rounded bg-muted/40" />
+        </div>
+        <div className={`h-3.5 ${titleWidth} rounded bg-muted/70`} />
+        <div className="space-y-1.5">
+          <div className={`h-2.5 ${messageWidth} rounded bg-muted/50`} />
+          <div className="h-2.5 w-2/5 rounded bg-muted/40" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export interface NotificationContextMenuState {
   notification: NotificationItem;
   x: number;

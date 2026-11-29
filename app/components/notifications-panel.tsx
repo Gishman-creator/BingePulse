@@ -28,6 +28,7 @@ import {
 } from "@/app/components/ui/tooltip";
 import {
   NotificationRow,
+  NotificationSkeleton,
   usePending,
   NotificationContextMenu,
   NotificationContextMenuState,
@@ -408,17 +409,7 @@ export function NotificationsPanel({
       {isLoading ? (
         <div className="space-y-3" aria-busy="true" aria-label="Loading notifications">
           {Array.from({ length: 5 }).map((_, i) => (
-            <div
-              key={i}
-              className="flex items-stretch gap-3.5 sm:gap-4 rounded-2xl border border-border/30 bg-muted/10 overflow-hidden min-h-[82px] animate-pulse"
-            >
-              <div className="w-16 sm:w-20 flex-shrink-0 bg-muted/60" />
-              <div className="flex-1 py-3 pr-3.5 flex flex-col justify-between gap-2">
-                <div className="h-3.5 w-2/5 rounded bg-muted/60" />
-                <div className="h-3 w-4/5 rounded bg-muted/50" />
-                <div className="h-2.5 w-16 rounded bg-muted/40" />
-              </div>
-            </div>
+            <NotificationSkeleton key={i} index={i} />
           ))}
         </div>
       ) : notifications.length === 0 ? (

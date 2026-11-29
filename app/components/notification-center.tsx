@@ -28,6 +28,7 @@ import {
 import { createPortal } from "react-dom";
 import {
   NotificationRow,
+  NotificationSkeleton,
   usePending,
   NotificationContextMenu,
   NotificationContextMenuState,
@@ -550,16 +551,11 @@ export function NotificationCenter() {
           {/* List */}
           <div className="max-h-[400px] overflow-y-auto overscroll-contain custom-scrollbar divide-y divide-border/40">
             {isLoading ? (
-              Array.from({ length: 4 }).map((_, i) => (
-                <div key={i} className="flex gap-3 px-4 py-3 animate-pulse" aria-busy="true">
-                  <div className="w-10 h-14 rounded-lg bg-muted/60 flex-shrink-0" />
-                  <div className="flex-1 space-y-2 pt-0.5">
-                    <div className="h-2.5 w-24 rounded bg-muted/40" />
-                    <div className="h-3 w-3/5 rounded bg-muted/60" />
-                    <div className="h-2.5 w-4/5 rounded bg-muted/40" />
-                  </div>
-                </div>
-              ))
+              <div aria-busy="true" aria-label="Loading notifications" className="divide-y divide-border/40">
+                {Array.from({ length: 4 }).map((_, i) => (
+                  <NotificationSkeleton key={i} compact index={i} />
+                ))}
+              </div>
             ) : notifications.length === 0 ? (
               <div className="px-6 py-10 text-center space-y-2">
                 <Bell className="w-5 h-5 mx-auto text-muted-foreground/60" />
