@@ -2,7 +2,6 @@
 
 import { useCallback, useRef, useState } from "react";
 import {
-  Loader2,
   Bell,
   Calendar,
   CheckCheck,
@@ -73,6 +72,9 @@ export function NotificationRow({
   const FallbackIcon = n.media_type === "movie" ? Clapperboard : n.media_type === "tv" ? Tv : meta.icon;
   const unread = !n.is_read;
 
+  // While an action on this notification is in flight, the card turns into a skeleton
+  if (busy) return <NotificationSkeleton compact={compact} index={n.id} />;
+
   return (
     <div
       onClick={busy ? undefined : onClick}
@@ -103,11 +105,6 @@ export function NotificationRow({
         )}
       </div>
 
-      {busy && (
-        <div className="absolute inset-0 z-10 flex items-center justify-end pr-4 bg-background/50 backdrop-blur-[1px]">
-          <Loader2 className="w-4 h-4 animate-spin text-primary" />
-        </div>
-      )}
 
       {/* Body */}
       <div className={`flex-1 min-w-0 flex flex-col justify-center gap-1 ${compact ? "py-3 pr-4" : "py-3.5 pr-4"}`}>

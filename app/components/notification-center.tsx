@@ -11,7 +11,6 @@ import {
   Tv,
   Calendar,
   Sparkles,
-  Loader2,
   RefreshCw,
   Clapperboard,
   ExternalLink,
@@ -337,19 +336,10 @@ export function NotificationCenter() {
   const handleMenuToggleRead = async (n: NotificationItem) => {
     setContextMenu(null);
     if (n.is_read) {
-      const res = await run(`row-${n.id}`, () => markNotificationUnreadAction(n.id));
-      if (!res) return;
-      if (!res.success) {
-        toast.error(res.message || "Please log in to manage notifications.");
-        return;
-      }
-      setNotifications((prev) => {
-        const updated = prev.map((item) => (item.id === n.id ? { ...item, is_read: false } : item));
-        return updated;
-      });
+      void syncRead(n.id, false);
       toast.success("Marked as unread");
     } else {
-      if (await handleMarkRead(n.id)) toast.success("Marked as read");
+      if (handleMarkRead(n.id)) toast.success("Marked as read");
     }
   };
 
@@ -368,23 +358,30 @@ export function NotificationCenter() {
     toast.success("Notification deleted");
   };
 
-  const handleMarkRead = async (id: number): Promise<boolean> => {
-    const res = await run(`row-${id}`, () => markNotificationReadAction(id));
-    if (!res) return false;
-    if (!res.success) {
+  // Read / unread are instant: the row flips straight away and only rolls back if the server refuses
+  const setRead = (id: number, is_read: boolean) =>
+    setNotifications((prev) => prev.map((item) => (item.id === id ? { ...item, is_read } : item)));
+
+  const syncRead = async (id: number, is_read: boolean) => {
+    setRead(id, is_read);
+    try {
+      const res = await (is_read ? markNotificationReadAction(id) : markNotificationUnreadAction(id));
+      if (res.success) return;
       toast.error(res.message || "Please log in to manage notifications.");
-      return false;
+    } catch {
+      toast.error("Unable to update the notification. Check your connection and try again.");
     }
-    setNotifications((prev) => {
-      const updated = prev.map((n) => (n.id === id ? { ...n, is_read: true } : n));
-      return updated;
-    });
+    setRead(id, !is_read);
+  };
+
+  const handleMarkRead = (id: number): boolean => {
+    void syncRead(id, true);
     return true;
   };
 
   const handleNotificationClick = async (n: NotificationItem) => {
     if (!n.is_read) {
-      await handleMarkRead(n.id);
+      handleMarkRead(n.id);
     }
     if (n.media_id) {
       setIsOpen(false);
@@ -497,7 +494,7 @@ export function NotificationCenter() {
                   {unreadCount} new
                 </span>
               )}
-              {isSyncing && <Loader2 className="w-3.5 h-3.5 animate-spin text-muted-foreground" />}
+              {isSyncing && <span aria-hidden="true" className="h-2.5 w-10 rounded bg-muted/60 animate-pulse" />}
             </div>
 
             <div className="flex items-center gap-0.5">
@@ -524,7 +521,7 @@ export function NotificationCenter() {
                           disabled={has("read-all") || has("clear-all")}
                           className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-progress"
                         >
-                          {has("read-all") ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCheck className="w-3.5 h-3.5" />}
+                          <CheckCheck className="w-3.5 h-3.5" />
                         </button>
                       </TooltipTrigger>
                       <TooltipContent side="bottom">Mark all as read</TooltipContent>
@@ -537,7 +534,7 @@ export function NotificationCenter() {
                           disabled={has("read-all") || has("clear-all")}
                           className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-progress"
                         >
-                          {has("clear-all") ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </TooltipTrigger>
                       <TooltipContent side="bottom">Clear all</TooltipContent>
@@ -569,7 +566,7 @@ export function NotificationCenter() {
                 <NotificationRow
                   key={n.id}
                   notification={n}
-                  busy={has(`row-${n.id}`)}
+                  busy={has(`row-${n.id}`) || has("clear-all") || (has("read-all") && !n.is_read)}
                   compact
                   onClick={(e) => {
                     if (blockNextClickRef.current) {
