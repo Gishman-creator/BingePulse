@@ -1,8 +1,59 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
+
+interface YTPlayer {
+  destroy: () => void;
+  loadModule: (name: string) => void;
+  getOption: (module: string, option: string) => unknown;
+  setOption: (module: string, option: string, value: unknown) => void;
+}
+type YTApi = { Player: new (el: HTMLElement, opts: Record<string, unknown>) => YTPlayer };
+declare global {
+  interface Window {
+    YT?: YTApi;
+    onYouTubeIframeAPIReady?: () => void;
+  }
+}
+
+let apiPromise: Promise<YTApi> | null = null;
+function loadYouTubeApi(): Promise<YTApi> {
+  if (window.YT?.Player) return Promise.resolve(window.YT);
+  if (!apiPromise) {
+    apiPromise = new Promise((resolve) => {
+      const previous = window.onYouTubeIframeAPIReady;
+      window.onYouTubeIframeAPIReady = () => {
+        previous?.();
+        resolve(window.YT as YTApi);
+      };
+      const script = document.createElement("script");
+      script.src = "https://www.youtube.com/iframe_api";
+      document.head.appendChild(script);
+    });
+  }
+  return apiPromise;
+}
+
+interface CaptionTrack {
+  languageCode: string;
+  languageName?: string;
+  kind?: string;
+}
+
+/** Turn captions on in English: the English track if there is one, otherwise the first track auto-translated to English */
+function applyEnglishCaptions(player: YTPlayer): boolean {
+  const tracks = (player.getOption("captions", "tracklist") as CaptionTrack[] | undefined) ?? [];
+  if (!tracks.length) return false;
+  const english = tracks.find((t) => t.languageCode?.toLowerCase().startsWith("en"));
+  if (english) {
+    player.setOption("captions", "track", { languageCode: english.languageCode });
+  } else {
+    player.setOption("captions", "track", { languageCode: tracks[0].languageCode, translationLanguage: { languageCode: "en" } });
+  }
+  return true;
+}
 
 /** Full-screen player for a YouTube trailer. Closes on Escape, on the X, or by clicking outside the video. */
 export function TrailerDialog({ videoKey, title, onClose }: { videoKey: string; title: string; onClose: () => void }) {
@@ -16,6 +67,58 @@ export function TrailerDialog({ videoKey, title, onClose }: { videoKey: string; 
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [onClose]);
+
+  const hostRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let player: YTPlayer | null = null;
+    let cancelled = false;
+    let applied = false;
+    const timers: number[] = [];
+    const tryApply = () => {
+      if (!player || applied || cancelled) return;
+      try {
+        applied = applyEnglishCaptions(player);
+      } catch {}
+    };
+    loadYouTubeApi().then((YT) => {
+      if (cancelled || !hostRef.current) return;
+      // The API replaces its target element, so hand it a throwaway child and keep React's own node intact
+      const target = document.createElement("div");
+      hostRef.current.appendChild(target);
+      player = new YT.Player(target, {
+        videoId: videoKey,
+        host: "https://www.youtube-nocookie.com",
+        width: "100%",
+        height: "100%",
+        playerVars: {
+          autoplay: 1,
+          rel: 0,
+          modestbranding: 1,
+          playsinline: 1,
+          // Captions on, English preferred (applyEnglishCaptions falls back to auto-translate)
+          cc_load_policy: 1,
+          cc_lang_pref: "en",
+          hl: "en",
+        },
+        events: {
+          onReady: () => {
+            player?.loadModule("captions");
+            // The track list is only filled once the video has started: try a few times
+            [800, 2000, 4000].forEach((ms) => timers.push(window.setTimeout(tryApply, ms)));
+          },
+          onApiChange: tryApply,
+          onStateChange: tryApply,
+        },
+      });
+    });
+    return () => {
+      cancelled = true;
+      timers.forEach(window.clearTimeout);
+      try {
+        player?.destroy();
+      } catch {}
+    };
+  }, [videoKey]);
 
   if (typeof document === "undefined") return null;
   return createPortal(
@@ -38,13 +141,7 @@ export function TrailerDialog({ videoKey, title, onClose }: { videoKey: string; 
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-5xl aspect-video rounded-2xl overflow-hidden bg-black shadow-2xl ring-1 ring-white/10 animate-in zoom-in-95 duration-200"
       >
-        <iframe
-          src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoKey)}?autoplay=1&rel=0&modestbranding=1&playsinline=1`}
-          title={`${title} trailer`}
-          allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
-          allowFullScreen
-          className="w-full h-full border-0"
-        />
+        <div ref={hostRef} className="w-full h-full [&>iframe]:w-full [&>iframe]:h-full [&>iframe]:border-0" />
       </div>
     </div>,
     document.body

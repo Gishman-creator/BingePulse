@@ -1793,7 +1793,7 @@ function DetailEpisodeRowBase({
           <div
             ref={menuRef}
             style={{ top: `${menu.y}px`, left: `${menu.x}px` }}
-            className="fixed z-[200] w-max max-w-[calc(100vw-1rem)] -translate-x-1/2 mt-2 bg-secondary border border-border shadow-2xl ring-1 ring-black/5 rounded-2xl p-1 animate-in fade-in zoom-in-95 duration-150 select-none"
+            className="fixed z-[200] w-max max-w-[calc(100vw-1rem)] -translate-x-1/2 mt-2 bg-[color-mix(in_srgb,hsl(var(--primary))_24%,hsl(var(--background)))] border border-primary/50 shadow-2xl shadow-black/50 ring-1 ring-black/10 rounded-2xl p-1 animate-in fade-in zoom-in-95 duration-150 select-none"
             onClick={(e) => e.stopPropagation()}
             onTouchStart={(e) => e.stopPropagation()}
             onContextMenu={(e) => {
@@ -1808,7 +1808,7 @@ function DetailEpisodeRowBase({
               }}
               className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-transparent whitespace-nowrap text-xs font-semibold text-foreground/90 [@media(hover:hover)]:hover:text-foreground [@media(hover:hover)]:hover:bg-foreground/10 [@media(hover:hover)]:hover:border-border/40 active:bg-foreground/10 transition-colors cursor-pointer outline-none [-webkit-tap-highlight-color:transparent]"
             >
-              <CheckCheck className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" />
+              <CheckCheck className="w-3.5 h-3.5 text-primary flex-shrink-0" />
               <span>
                 {isWatched
                   ? "Mark all previous episodes watched"
