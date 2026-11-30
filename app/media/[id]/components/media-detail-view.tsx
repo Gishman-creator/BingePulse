@@ -186,10 +186,10 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
   // Trailer (YouTube, via TMDb): looked up quietly in the background; the button only appears if there is one
-  const [trailer, setTrailer] = useState<TmdbTrailer | null>(null);
+  const [trailers, setTrailers] = useState<TmdbTrailer[]>([]);
   const [showTrailer, setShowTrailer] = useState(false);
   useEffect(() => {
-    setTrailer(null);
+    setTrailers([]);
     setShowTrailer(false);
     const controller = new AbortController();
     let retry: number | undefined;
@@ -197,8 +197,8 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
     const load = (attempt: number) =>
       fetch(`/api/trailer?tmdb=${savedItem.tmdb_id}&type=${savedItem.media_type}`, { signal: controller.signal })
         .then((r) => (r.ok ? r.json() : null))
-        .then((t: TmdbTrailer | null) => {
-          if (t && t.key) setTrailer(t);
+        .then((t: TmdbTrailer[] | null) => {
+          if (Array.isArray(t) && t.length > 0) setTrailers(t);
           else if (attempt === 0) retry = window.setTimeout(() => load(1), 1500);
         })
         .catch(() => {
@@ -279,10 +279,22 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
   const stableMarkUpTo = useCallback((seasonNum: number, epNum: number) => markUpToRef.current(seasonNum, epNum), []);
   const refreshPage = useCallback(() => router.refresh(), [router]);
 
+  // Once the title shows as tracked the button is gone, so any loading state left over from tracking ends
+  useEffect(() => {
+    if (isTracked) setIsTracking(false);
+  }, [isTracked]);
+
   const handleTrack = async () => {
     if (isTracking) return;
     setIsTracking(true);
-    const res = await addMediaAction(item.tmdb_id, item.media_type);
+    let res: Awaited<ReturnType<typeof addMediaAction>>;
+    try {
+      res = await addMediaAction(item.tmdb_id, item.media_type);
+    } catch {
+      toast.error("Unable to track this title. Check your connection and try again.");
+      setIsTracking(false);
+      return;
+    }
     if (res.error === "AUTH_REQUIRED") {
       toast.error(res.message || "Please log in to track titles.");
       setIsTracking(false);
@@ -295,6 +307,12 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
       if (embedded) router.replace(href);
       else router.push(href);
       router.refresh();
+      // The page normally swaps to the tracked view and the button disappears. If that is slow or does not
+      // happen (same URL, slow refresh), do not leave the button loading forever: ask once more, then release it.
+      window.setTimeout(() => {
+        router.refresh();
+        setIsTracking(false);
+      }, 5000);
     } else {
       toast.error(res.message || "Failed to track title.");
       setIsTracking(false);
@@ -981,7 +999,7 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
 
             {/* Actions */}
             <div className="flex items-center gap-2.5 flex-wrap pt-1">
-              {trailer && (
+              {trailers.length > 0 && (
                 <button
                   onClick={() => setShowTrailer(true)}
                   className="group h-11 pl-3.5 pr-5 rounded-xl text-sm font-bold flex items-center gap-2.5 bg-card hover:bg-card-hover border border-border/70 text-foreground shadow-[0_6px_16px_-4px_rgb(0_0_0/0.4),inset_0_1px_0_rgb(255_255_255/0.1)] hover:-translate-y-0.5 hover:shadow-[0_10px_22px_-6px_rgb(0_0_0/0.5),inset_0_1px_0_rgb(255_255_255/0.12)] active:translate-y-0 active:shadow-[0_2px_6px_-2px_rgb(0_0_0/0.45),inset_0_1px_0_rgb(255_255_255/0.08)] transition-all duration-200 cursor-pointer"
@@ -1230,8 +1248,8 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
         )}
       </div>
 
-      {showTrailer && trailer && (
-        <TrailerDialog videoKey={trailer.key} title={item.title} onClose={() => setShowTrailer(false)} />
+      {showTrailer && trailers.length > 0 && (
+        <TrailerDialog trailers={trailers} title={item.title} onClose={() => setShowTrailer(false)} />
       )}
 
       <ConfirmDialog

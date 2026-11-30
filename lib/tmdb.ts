@@ -542,10 +542,13 @@ export interface TmdbTrailer {
 // Names of videos that belong to a later season ("Season 2 Trailer", "II", "2nd Season"...)
 const LATER_SEASON = /season\s*([2-9]|\d{2,})|([2-9]|\d{2,})(st|nd|rd|th)\s*season|\bpart\s*([2-9])\b|\b(II|III|IV|V|VI)\b|final season/i;
 
-/** The YouTube trailer of the first season (or the movie): official trailers first, then teasers, earliest first */
-export async function fetchTmdbTrailer(tmdbId: number, mediaType: MediaType): Promise<TmdbTrailer | null> {
+/**
+ * Every YouTube trailer of a title (teasers only when there is nothing else), best first: the main trailer (the first season's, for a series), then the
+ * rest of the show's videos. Official trailers come before teasers, earliest first.
+ */
+export async function fetchTmdbTrailers(tmdbId: number, mediaType: MediaType): Promise<TmdbTrailer[]> {
   const apiKey = process.env.TMDB_API_KEY?.trim();
-  if (!apiKey) return null;
+  if (!apiKey) return [];
   const isToken = apiKey.length > 50;
   const headers: Record<string, string> = { accept: "application/json" };
   if (isToken) headers["Authorization"] = `Bearer ${apiKey}`;
@@ -573,20 +576,28 @@ export async function fetchTmdbTrailer(tmdbId: number, mediaType: MediaType): Pr
     (v.official ? 0 : 1) +
     (v.iso_639_1 === "en" ? 0 : 0.5) +
     (REISSUE.test(String(v.name || "")) ? 3 : 0);
-  const pick = (videos: any[]) =>
-    [...videos].sort((a, b) => rank(a) - rank(b) || String(a.published_at).localeCompare(String(b.published_at)))[0];
+  const sorted = (videos: any[]) =>
+    [...videos].sort((a, b) => rank(a) - rank(b) || String(a.published_at).localeCompare(String(b.published_at)));
   const toTrailer = (v: any): TmdbTrailer => ({ key: v.key, name: v.name || "Trailer", type: v.type });
 
+  let ordered: any[];
   if (mediaType === "movie") {
-    const best = pick(await load(`movie/${tmdbId}`));
-    return best ? toTrailer(best) : null;
+    ordered = sorted(await load(`movie/${tmdbId}`));
+  } else {
+    // Series: the first season's own videos, then the show's (first-season ones before later-season ones)
+    const [seasonOne, show] = await Promise.all([load(`tv/${tmdbId}/season/1`), load(`tv/${tmdbId}`)]);
+    const firstSeasonOnly = show.filter((v) => !LATER_SEASON.test(String(v.name || "")));
+    const laterSeasons = show.filter((v) => LATER_SEASON.test(String(v.name || "")));
+    ordered = [...sorted(seasonOne), ...sorted(firstSeasonOnly), ...sorted(laterSeasons)];
   }
 
-  // Series: the first season's own trailer, then the show's earliest trailer that is not about a later season
-  const seasonOne = pick(await load(`tv/${tmdbId}/season/1`));
-  if (seasonOne) return toTrailer(seasonOne);
-  const show = await load(`tv/${tmdbId}`);
-  const firstSeasonOnly = show.filter((v) => !LATER_SEASON.test(String(v.name || "")));
-  const best = pick(firstSeasonOnly.length ? firstSeasonOnly : show);
-  return best ? toTrailer(best) : null;
+  // Teasers are left out. A title that has nothing but teasers keeps them, so it still gets a Watch Trailer button.
+  const trailersOnly = ordered.filter((v) => v.type === "Trailer");
+  if (trailersOnly.length > 0) ordered = trailersOnly;
+
+  const seen = new Set<string>();
+  return ordered
+    .filter((v) => (seen.has(v.key) ? false : (seen.add(v.key), true)))
+    .slice(0, 12)
+    .map(toTrailer);
 }

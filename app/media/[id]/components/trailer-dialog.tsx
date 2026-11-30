@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { X } from "lucide-react";
+import { Play, X } from "lucide-react";
+import type { TmdbTrailer } from "@/lib/tmdb";
 
 interface YTPlayer {
   destroy: () => void;
@@ -56,7 +57,12 @@ function applyEnglishCaptions(player: YTPlayer): boolean {
 }
 
 /** Full-screen player for a YouTube trailer. Closes on Escape, on the X, or by clicking outside the video. */
-export function TrailerDialog({ videoKey, title, onClose }: { videoKey: string; title: string; onClose: () => void }) {
+export function TrailerDialog({ trailers, title, onClose }: { trailers: TmdbTrailer[]; title: string; onClose: () => void }) {
+  const [index, setIndex] = useState(0);
+  const videoKey = trailers[Math.min(index, trailers.length - 1)].key;
+  // Player callbacks are created once per video: reach the latest list through a ref
+  const advanceRef = useRef<() => void>(() => {});
+  advanceRef.current = () => setIndex((i) => (i + 1 < trailers.length ? i + 1 : i));
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -107,7 +113,11 @@ export function TrailerDialog({ videoKey, title, onClose }: { videoKey: string; 
             [800, 2000, 4000].forEach((ms) => timers.push(window.setTimeout(tryApply, ms)));
           },
           onApiChange: tryApply,
-          onStateChange: tryApply,
+          // 0 = ended: roll on to the next trailer, if there is one
+          onStateChange: (e: { data: number }) => {
+            if (e.data === 0) advanceRef.current();
+            else tryApply();
+          },
         },
       });
     });
@@ -127,21 +137,54 @@ export function TrailerDialog({ videoKey, title, onClose }: { videoKey: string; 
       aria-modal="true"
       aria-label={`${title} trailer`}
       onClick={onClose}
-      className="fixed inset-0 z-[400] flex items-center justify-center bg-black/85 p-3 sm:p-8 animate-in fade-in duration-200"
+      className="fixed inset-0 z-[400] flex overflow-y-auto bg-black/85 p-3 sm:p-8 animate-in fade-in duration-200"
     >
       <button
         type="button"
         onClick={onClose}
         aria-label="Close trailer"
-        className="absolute top-3 right-3 sm:top-5 sm:right-5 h-10 w-10 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer transition-colors"
+        className="fixed z-10 top-3 right-3 sm:top-5 sm:right-5 h-10 w-10 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer transition-colors"
       >
         <X className="w-5 h-5" />
       </button>
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-5xl aspect-video rounded-2xl overflow-hidden bg-black shadow-2xl ring-1 ring-white/10 animate-in zoom-in-95 duration-200"
-      >
-        <div ref={hostRef} className="w-full h-full [&>iframe]:w-full [&>iframe]:h-full [&>iframe]:border-0" />
+      <div onClick={(e) => e.stopPropagation()} className="w-full max-w-5xl m-auto flex flex-col gap-3">
+        <div className="w-full aspect-video rounded-2xl overflow-hidden bg-black shadow-2xl ring-1 ring-white/10 animate-in zoom-in-95 duration-200">
+          <div ref={hostRef} className="w-full h-full [&>iframe]:w-full [&>iframe]:h-full [&>iframe]:border-0" />
+        </div>
+
+        {/* Every other trailer / teaser of the title: pick one, or let the current one finish and the next plays */}
+        {trailers.length > 1 && (
+          <div className="flex gap-2.5 overflow-x-auto pb-1 custom-scrollbar" role="list" aria-label="More trailers">
+            {trailers.map((t, i) => (
+              <button
+                key={t.key}
+                type="button"
+                role="listitem"
+                onClick={() => setIndex(i)}
+                aria-current={i === index ? "true" : undefined}
+                className={`group flex-shrink-0 w-36 sm:w-44 text-left rounded-xl overflow-hidden border transition-all cursor-pointer ${
+                  i === index
+                    ? "border-primary ring-1 ring-primary bg-white/10"
+                    : "border-white/10 bg-white/5 hover:bg-white/10 hover:border-white/30"
+                }`}
+              >
+                <div className="relative aspect-video bg-black">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={`https://i.ytimg.com/vi/${encodeURIComponent(t.key)}/mqdefault.jpg`}
+                    alt=""
+                    loading="lazy"
+                    className="w-full h-full object-cover"
+                  />
+                  <span className="absolute inset-0 flex items-center justify-center bg-black/30 group-hover:bg-black/10 transition-colors">
+                    <Play className={`w-5 h-5 text-white ${i === index ? "fill-white" : ""}`} />
+                  </span>
+                </div>
+                <p className="px-2 py-1.5 text-[11px] font-semibold text-white/90 line-clamp-2 leading-snug">{t.name}</p>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     </div>,
     document.body
