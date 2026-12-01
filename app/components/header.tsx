@@ -109,7 +109,7 @@ export function Header({ counts, initialUser = null }: HeaderProps) {
               Binge<span className="text-primary">Pulse</span>
             </span>
             <span className="text-[10px] font-medium text-muted-foreground uppercase tracking-widest -mt-1 hidden sm:block">
-              Media Tracker
+              Watchlist Tracker
             </span>
           </div>
         </Link>

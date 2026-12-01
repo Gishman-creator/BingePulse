@@ -1,4 +1,4 @@
-# BingePulse — Next.js 15 Media, Series & Anime Tracker
+# BingePulse — Next.js 15 Watchlist Tracker for Movies, Series & Anime
 
 **BingePulse** is a personal, zero-latency web application I created and use to track my movies, TV series, anime, episode release schedules, unwatched queues, and watch history.
 
