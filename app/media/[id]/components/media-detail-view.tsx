@@ -1,6 +1,7 @@
 "use client";
 
 import { memo, useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from "react";
+import { CopyableTitle } from "./copyable-title";
 import { useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
 import {
@@ -528,15 +529,22 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
       const nearest = nearestSeason();
       if (nearest !== undefined) fitHeight(nearest);
     };
+    const settle = () => {
+      // A glide to a tapped season is still running (a slow phone can go 50ms between frames): wait for it to arrive,
+      // otherwise the season it is passing through would be selected and the strip pulled back to it
+      if (scrollAnimations.has(el)) {
+        timer = window.setTimeout(settle, 50);
+        return;
+      }
+      userScrolling.current = false;
+      const nearest = nearestSeason();
+      if (nearest !== undefined && nearest !== activeSeasonRef.current) setActiveSeason(nearest);
+    };
     const onScroll = () => {
       userScrolling.current = true;
       if (!frame) frame = requestAnimationFrame(follow);
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        userScrolling.current = false;
-        const nearest = nearestSeason();
-        if (nearest !== undefined && nearest !== activeSeasonRef.current) setActiveSeason(nearest);
-      }, 50);
+      timer = window.setTimeout(settle, 50);
     };
     el.addEventListener("scroll", onScroll, { passive: true });
 
@@ -639,7 +647,7 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
   // paint, another title, the season list changing). After a swipe they are already there, so nothing moves.
   useLayoutEffect(() => {
     const el = stageRef.current;
-    if (!el || userScrolling.current) return;
+    if (!el || userScrolling.current || scrollAnimations.has(el)) return;
     const index = seasonNumbersRef.current.indexOf(activeSeason);
     if (index === -1) return;
     if (Math.abs(el.scrollLeft - index * (el.clientWidth + SEASON_GAP)) > 2) scrollToIndex(index, false);
@@ -652,7 +660,7 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
     const el = stageRef.current;
     if (!el) return;
     const sync = () => {
-      if (userScrolling.current) return;
+      if (userScrolling.current || scrollAnimations.has(el)) return;
       const season = activeSeasonRef.current;
       const index = seasonNumbersRef.current.indexOf(season);
       if (index === -1) return;
@@ -879,12 +887,9 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
             alt=""
             aria-hidden="true"
             decoding="async"
-            className="w-full h-full object-cover object-top scale-105 opacity-100 dark:opacity-70"
+            className="w-full h-full object-cover object-top scale-105"
           />
-          {/* Light mode keeps the cover vivid; dark mode dims it more */}
-          <div className="absolute inset-0 bg-gradient-to-b from-transparent via-background/10 to-background/30 dark:from-background/10 dark:via-background/55 dark:to-background" />
-          <div className="absolute inset-0 bg-gradient-to-r from-background/45 via-transparent to-background/5 dark:from-background/60 dark:to-background/20" />
-          {/* Strong fade into the page at the bottom. It also reaches past the edge so no seam line is left. */}
+          {/* The cover stays clear: the only overlay is the fade into the page at the bottom. It also reaches past the edge so no seam line is left. */}
           <div className="absolute inset-x-0 bottom-0 h-56 bg-gradient-to-t from-background from-15% via-background/85 to-transparent" />
         </div>
 
@@ -977,9 +982,7 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
                 )}
               </div>
 
-              <h1 className="font-heading font-black text-3xl sm:text-5xl leading-[1.05] tracking-tight text-balance">
-                {item.title}
-              </h1>
+              <CopyableTitle text={item.title} className="font-heading font-black text-3xl sm:text-5xl leading-[1.05] tracking-tight text-balance" />
             </div>
 
             {genreList.length > 0 && (
@@ -1095,6 +1098,7 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
 
             {/* Season tabs (stay in view while scrolling the list) */}
             <div
+              data-sheet-drag
               className={`sticky ${stickyTop} z-30 -mx-4 sm:-mx-6 lg:-mx-4 px-4 sm:px-6 lg:px-4 py-2.5 bg-background/95 border-b border-border/40`}
             >
               <div className="flex items-center gap-3">

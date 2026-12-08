@@ -263,6 +263,7 @@ export function TitleShell({
       lastT: 0,
       velocity: 0, // px per ms, positive = moving down
       fromHandle: false,
+      fromBar: false,
     };
 
     const begin = (clientX: number, clientY: number, target: EventTarget | null) => {
@@ -275,6 +276,8 @@ export function TitleShell({
       g.lastT = performance.now();
       g.velocity = 0;
       g.fromHandle = target instanceof Element && !!target.closest("[data-sheet-handle]");
+      // The sticky season bar also works as a handle: pulling it down brings the sheet back to its opening height
+      g.fromBar = target instanceof Element && !!target.closest("[data-sheet-drag]");
       return true;
     };
 
@@ -298,7 +301,7 @@ export function TitleShell({
         if (!g.fromHandle && Math.abs(dx) > Math.abs(dy)) {
           // Sideways gesture (e.g. swiping between seasons): leave it to the page
           g.mode = "scroll";
-        } else if (g.fromHandle || !atTop) {
+        } else if (g.fromHandle || !atTop || (g.fromBar && dy > 0)) {
           // Pulling the sheet up from a partial height, or dragging by the handle
           startSheetDrag(g.startY);
         } else if (dy > 0 && (!scroller || scroller.scrollTop <= 0)) {
