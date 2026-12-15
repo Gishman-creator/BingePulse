@@ -1,3 +1,4 @@
+import { withoutAnnouncedPlaceholders } from "./episodes";
 import { TmdbSearchResult, MediaType } from "./types";
 import { fetchTvmazeEpisodes } from "./tvmaze";
 import { fetchMdblistRatings } from "./mdblist";
@@ -266,11 +267,13 @@ async function fetchTmdbDetailsUncached(
             }
           })
       );
-      const tmdbEps: any[] = seasonResults.flat();
+      const todayIso = new Date().toISOString().split("T")[0];
+      const tmdbEps: any[] = withoutAnnouncedPlaceholders(seasonResults.flat(), todayIso);
 
       // Now try to fetch TVMaze episodes to align them
       try {
-        const tvmazeEps = await tvmazePromise;
+        const rawTvmaze = await tvmazePromise;
+        const tvmazeEps = rawTvmaze ? withoutAnnouncedPlaceholders(rawTvmaze, todayIso) : null;
         if (tvmazeEps && tvmazeEps.length > 0) {
           // Sort both by season and episode number to match overall index
           const sortedTmdb = [...tmdbEps].sort((a, b) => {
@@ -322,7 +325,7 @@ async function fetchTmdbDetailsUncached(
       const tvmazeEps = await fetchTvmazeEpisodes(titleName || `Show #${tmdbId}`, imdbId, bypassCache);
       if (tvmazeEps && tvmazeEps.length > 0) {
         // Same rule as above: no invented dates for episodes TVMaze has not scheduled yet
-        episodes = tvmazeEps.filter((ep) => Boolean(ep.air_date)).map((ep) => ({
+        episodes = withoutAnnouncedPlaceholders(tvmazeEps, new Date().toISOString().split("T")[0]).filter((ep) => Boolean(ep.air_date)).map((ep) => ({
           season_number: ep.season_number,
           episode_number: ep.episode_number,
           air_date: ep.air_date as string,

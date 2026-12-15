@@ -18,6 +18,7 @@ import { MediaWithWatchState } from "@/lib/types";
 import { MediaCard } from "@/app/components/ui/media-card";
 import { setUnderlyingFrom } from "@/app/components/title-panel/underlying-page";
 import { useUnderlyingView } from "@/app/components/title-panel/underlying-context";
+import { rememberCategory } from "./category-cache";
 
 type IconName = "flame" | "tv" | "radar" | "check";
 type Accent = "amber" | "indigo" | "emerald" | "purple";
@@ -238,6 +239,11 @@ export function CategoryView({
   emptyTitle,
   emptyMessage,
 }: CategoryViewProps) {
+  // Keep what this tab shows, so the next visit can show it instantly while fresh data loads
+  useEffect(() => {
+    rememberCategory({ title, description, accent, countLabel, searchPlaceholder, totalCount, sections, showTypeFilter, emptyIcon, emptyTitle, emptyMessage });
+  }, [title, description, accent, countLabel, searchPlaceholder, totalCount, sections, showTypeFilter, emptyIcon, emptyTitle, emptyMessage]);
+
   const livePathname = usePathname();
   const liveSearchParams = useSearchParams();
   // Behind a title that was opened directly by URL, the view state comes from the title URL's ?from=
@@ -448,13 +454,11 @@ export function CategoryView({
     );
   };
 
-  // Expanded sections hide the others so "View All" focuses on one list
-  const shownSections = expandedKey
-    ? filteredSections.filter((s) => s.key === expandedKey)
-    : filteredSections;
+  // Expanding a section ("View All") leaves the other sections where they are
+  const shownSections = filteredSections;
 
   return (
-    <div className="space-y-8 animate-in fade-in duration-300">
+    <div className="space-y-8">
       {/* Header: sits directly on the page, matching the Hub's search bar */}
       <header className="space-y-6 pb-6 border-b border-border/40">
         <div className="flex items-start justify-between gap-4">
@@ -553,6 +557,62 @@ export function CategoryView({
         ) : (
           shownSections.map(renderSection)
         )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A light, static look at a tab (header and the first cards of each section), used while it slides in during a swipe.
+ * It has no state and never touches the URL, so it can be shown next to a different page.
+ */
+export function CategoryPreview({ title, description, accent = "amber", countLabel, searchPlaceholder, totalCount, sections }: CategoryViewProps) {
+  const theme = ACCENTS[accent];
+  return (
+    <div className="space-y-8">
+      <header className="space-y-6 pb-6 border-b border-border/40">
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <h1 className="font-heading font-extrabold text-2xl sm:text-3xl leading-tight">{title}</h1>
+            <p className="text-xs sm:text-sm text-muted-foreground mt-1 line-clamp-2">{description}</p>
+          </div>
+          <div className="flex-shrink-0 text-right">
+            <span className="font-heading font-black text-3xl sm:text-4xl text-foreground block leading-none">{totalCount}</span>
+            <span className={`text-[11px] sm:text-xs font-semibold mt-1.5 block ${theme.text}`}>{countLabel}</span>
+          </div>
+        </div>
+        <div className="relative w-full">
+          <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-muted-foreground pointer-events-none" />
+          <div className="w-full pl-12 pr-16 py-3.5 text-base bg-card/80 border border-border/80 rounded-2xl shadow-md text-muted-foreground/70 truncate">
+            {searchPlaceholder}
+          </div>
+        </div>
+      </header>
+      <div className="space-y-14">
+        {sections.map((section) => {
+          const rows = section.previewRows ?? 2;
+          const items = section.items.slice(0, 5 * rows);
+          return (
+            <section key={section.key} className="space-y-6">
+              {section.title && (
+                <div className="min-w-0">
+                  <h2 className="font-heading font-extrabold text-xl">
+                    {section.title}{" "}
+                    <span className="text-sm font-semibold text-muted-foreground">({section.items.length})</span>
+                  </h2>
+                  {section.description && <p className="text-xs text-muted-foreground mt-1 leading-4">{section.description}</p>}
+                </div>
+              )}
+              <div className={GRID}>
+                {items.map((item, index) => (
+                  <div key={item.id} className={previewVisibility(index, rows)}>
+                    <MediaCard item={item} hoverTextClass={theme.hover} />
+                  </div>
+                ))}
+              </div>
+            </section>
+          );
+        })}
       </div>
     </div>
   );

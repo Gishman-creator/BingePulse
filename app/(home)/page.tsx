@@ -50,7 +50,7 @@ export default async function HomeHubPage() {
   });
 
   return (
-    <div className="space-y-10 animate-in fade-in duration-300">
+    <div className="space-y-10">
       {/* Centered Hero Search Bar Section */}
       <div className="py-6 flex flex-col items-center justify-center text-center space-y-4 max-w-3xl mx-auto w-full">
         <SearchBar large className="w-full" />

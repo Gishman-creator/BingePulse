@@ -245,3 +245,11 @@
 .hide-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
+/* The tab swipe slides the page sideways: whatever pokes out must never widen the document, or the phone scrolls
+   sideways (moving the header and banner too) and zooms the page out and back in. */
+html,
+body {
+  overflow-x: clip;
+  overscroll-behavior-x: none;
+}

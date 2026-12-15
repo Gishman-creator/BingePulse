@@ -2,6 +2,7 @@ import "server-only";
 
 import { cache } from "react";
 import { createClient, Client } from "@libsql/client";
+import { withoutAnnouncedPlaceholders } from "./episodes";
 import path from "path";
 import fs from "fs";
 import {
@@ -343,7 +344,9 @@ export const getAllMediaWithState = cache(async (): Promise<MediaWithWatchState[
       }
       : undefined;
 
-    const episodes = episodesByMedia.get(Number(item.id)) ?? [];
+    // Hide "announced season" placeholders (a lone "Episode 51" months away): they show up as an extra episode or a
+    // phantom one-episode season
+    const episodes = withoutAnnouncedPlaceholders(episodesByMedia.get(Number(item.id)) ?? [], today);
     const next_unwatched_episode =
       episodes.find((ep) => !ep.is_watched && ep.air_date && ep.air_date <= today) || null;
 

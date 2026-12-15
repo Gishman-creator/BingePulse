@@ -9,6 +9,8 @@ import { TooltipProvider } from "@/app/components/ui/tooltip";
 import { getUserSettings, getAllMediaWithState } from "@/lib/db";
 import { Toaster } from "react-hot-toast";
 import { TitleShell } from "@/app/components/title-panel/title-shell";
+import { TabSwipe } from "@/app/components/tab-swipe";
+import appVersion from "@/lib/app-version.json";
 
 const outfit = Outfit({
   subsets: ["latin"],
@@ -87,6 +89,7 @@ export default async function RootLayout({
       <body className="min-h-screen bg-background text-foreground flex flex-col font-body">
         <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false}>
           <TooltipProvider>
+            <TabSwipe />
             <GuestBanner isGuest={!sessionUser} />
             <Header
               initialUser={sessionUser ? { email: sessionUser.email, role: sessionUser.role } : null}
@@ -140,8 +143,10 @@ export default async function RootLayout({
                     <span className="font-heading font-semibold text-foreground/80">
                       BingePulse © 2026. All rights reserved.
                     </span>
-                    <span className="text-[11px]">
-                      Created by MIGISHA Yvan
+                    <span className="text-[11px] flex items-center gap-2">
+                      <span title={`Version ${appVersion.version}${appVersion.commit ? ` (after commit ${appVersion.commit})` : ""}`}>v{appVersion.version}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>Created by MIGISHA Yvan</span>
                     </span>
                   </div>
                 </footer>

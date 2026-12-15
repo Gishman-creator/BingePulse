@@ -125,6 +125,8 @@ type LiveRatings = Partial<
   >
 >;
 
+const LANG_LABELS: Record<string, string> = { ja: "JAP", en: "ENG", ko: "KOR", zh: "CHI", cn: "CHI", es: "SPA", fr: "FRE", de: "GER", it: "ITA", pt: "POR", ru: "RUS", hi: "HIN", th: "THA", tr: "TUR" };
+
 const scrollAnimations = new WeakMap<HTMLElement, number>();
 
 /** Stops a running glide started by animateScroll (e.g. when a finger touches the strip) */
@@ -679,6 +681,61 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
     return () => observer.disconnect();
   }, [seasonKey, fitHeight, placePill, scrollToIndex]);
 
+  // Desktop: double-click the sticky season bar to bring the title page back to its top, the way pulling the bar
+  // down lowers the sheet on a phone
+  const seasonBarRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const bar = seasonBarRef.current;
+    if (!bar) return;
+    const onDouble = (e: MouseEvent) => {
+      if (!window.matchMedia("(min-width: 1024px)").matches) return; // phones pull the bar down instead
+      // The "mark season watched" button is not part of it
+      if (e.target instanceof Element && e.target.closest("button:not([id^=season-tab-])")) return;
+      window.getSelection()?.removeAllRanges();
+      const scroller = panel?.scrollRef.current;
+      if (scroller) scroller.scrollTo({ top: 0, behavior: "smooth" });
+      else window.scrollTo({ top: 0, behavior: "smooth" });
+    };
+    bar.addEventListener("dblclick", onDouble);
+    return () => bar.removeEventListener("dblclick", onDouble);
+  }, [panel, seasonKey]);
+
+  // ── English dubs: which seasons have one (empty for anything that isn't a dubbed anime) ──
+  const [seasonDubs, setSeasonDubs] = useState<Record<number, "full" | "partial">>({});
+  const [dubEpisodes, setDubEpisodes] = useState<Record<number, [number, number][]>>({});
+  const inDubRange = (season: number, ep: number) => (dubEpisodes[season] ?? []).some(([a, b]) => ep >= a && ep <= b);
+  // A season the data calls "partial" can still have a dub for every episode that exists; then it counts as fully dubbed
+  const seasonDubStatus = (season: number): "full" | "partial" | undefined => {
+    const base = seasonDubs[season];
+    if (base !== "partial") return base;
+    const eps = episodesBySeason[season] ?? [];
+    return eps.length > 0 && eps.every((e) => inDubRange(season, e.episode_number)) ? "full" : "partial";
+  };
+  // Only seasons dubbed in part get per-episode badges; a fully dubbed season already says so on its tab
+  const episodeIsDubbed = (ep: { season_number: number; episode_number: number }) =>
+    originalLang !== "en" && seasonDubStatus(ep.season_number) === "partial" && inDubRange(ep.season_number, ep.episode_number);
+  const [originalLang, setOriginalLang] = useState<string | null>(null);
+  useEffect(() => {
+    setSeasonDubs({});
+    setOriginalLang(null);
+    setDubEpisodes({});
+    if (item.media_type !== "tv" || !item.tmdb_id) return;
+    let cancelled = false;
+    fetch(`/api/season-dubs?tmdb=${item.tmdb_id}`)
+      .then((r) => (r.ok ? r.json() : {}))
+      .then((data) => {
+        if (cancelled || !data || typeof data !== "object") return;
+        const d = data as { language?: string | null; seasons?: Record<number, "full" | "partial">; episodes?: Record<number, [number, number][]> };
+        setSeasonDubs(d.seasons ?? {});
+        setOriginalLang(d.language ?? null);
+        setDubEpisodes(d.episodes ?? {});
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [item.media_type, item.tmdb_id]);
+
   // ── Season summary (year, dates, runtime + TMDb score / synopsis) ──
   // Loaded for the selected season and the ones next to it, so a neighbour can slide in with its details already there.
   const [seasonInfos, setSeasonInfos] = useState<Record<number, TmdbSeasonInfo | null>>({});
@@ -1098,15 +1155,16 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
 
             {/* Season tabs (stay in view while scrolling the list) */}
             <div
+              ref={seasonBarRef}
               data-sheet-drag
-              className={`sticky ${stickyTop} z-30 -mx-4 sm:-mx-6 lg:-mx-4 px-4 sm:px-6 lg:px-4 py-2.5 bg-background/95 border-b border-border/40`}
+              className={`select-none sticky ${stickyTop} z-30 -mx-4 sm:-mx-6 lg:-mx-4 px-4 sm:px-6 lg:px-4 py-2.5 bg-background/95 border-b border-border/40`}
             >
               <div className="flex items-center gap-3">
-              <div data-no-swipe className="relative flex-1 min-w-0 flex items-center gap-2 overflow-x-auto hide-scrollbar">
+              <div data-no-swipe className="relative flex-1 min-w-0 flex items-center gap-2 overflow-x-auto hide-scrollbar pt-2 -mt-2 pr-2">
                 <span
                   ref={pillRef}
                   aria-hidden="true"
-                  className="absolute left-0 top-0 h-9 rounded-full bg-primary shadow-md shadow-primary/25 pointer-events-none"
+                  className="absolute left-0 top-2 h-9 rounded-full bg-primary shadow-md shadow-primary/25 pointer-events-none"
                 />
                 {seasonNumbers.map((sNum) => {
                   const seasonEps = episodesBySeason[sNum];
@@ -1125,6 +1183,27 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
                       }`}
                     >
                       <span>{sNum === 0 ? "Specials" : `Season ${sNum}`}</span>
+                      {(() => {
+                        if (sNum === 0 || !originalLang) return null;
+                        const english = originalLang === "en";
+                        const dub = !english && seasonDubStatus(sNum);
+                        const label = dub ? "DUB" : LANG_LABELS[originalLang] ?? originalLang.toUpperCase();
+                        const title = dub
+                          ? dub === "full"
+                            ? "English dub available"
+                            : "English dub available for part of this season"
+                          : `Audio: ${label} (no English dub)`;
+                        return (
+                          <span
+                            title={title}
+                            className={`absolute -top-1.5 -right-1 z-20 px-1.5 py-px rounded-md text-[8px] leading-[11px] font-extrabold tracking-wide shadow-md ring-2 ring-background ${
+                              dub ? "bg-amber-400 text-black" : "bg-secondary text-foreground border border-border"
+                            } ${dub === "partial" ? "opacity-70" : ""}`}
+                          >
+                            {label}
+                          </span>
+                        );
+                      })()}
                       {isFullyWatched ? (
                         <CheckCheck className="w-3.5 h-3.5 text-emerald-400" />
                       ) : (
@@ -1209,6 +1288,7 @@ export function MediaDetailView({ item: savedItem, isTracked = true }: MediaDeta
                             onUpdate={refreshPage}
                             disabled={!isTracked}
                             canMarkPrevious={ep.is_watched && hasUnwatchedBefore(ep)}
+                            dubbed={episodeIsDubbed(ep)}
                           />
                         ))}
                     </div>
@@ -1553,6 +1633,7 @@ function DetailEpisodeRowBase({
   disabled = false,
   inert = false,
   canMarkPrevious = false,
+  dubbed = false,
 }: {
   mediaId: number;
   episode: EpisodeWatchHistory;
@@ -1564,6 +1645,8 @@ function DetailEpisodeRowBase({
   inert?: boolean;
   /** Some earlier aired episode is still unwatched, so a watched episode can offer "mark all previous watched" */
   canMarkPrevious?: boolean;
+  /** This episode has an English dub (shown as a badge; only used for seasons dubbed in part) */
+  dubbed?: boolean;
 }) {
   const [isWatched, setIsWatched] = useState(episode.is_watched);
   const [isUpdating, setIsUpdating] = useState(false);
@@ -1721,6 +1804,15 @@ function DetailEpisodeRowBase({
       {/* White-tinted overlay for un-aired episodes */}
       {!isAired && (
         <div className="absolute inset-0 bg-white/[0.08] rounded-2xl pointer-events-none z-10" />
+      )}
+
+      {dubbed && (
+        <span
+          title="English dub available"
+          className="absolute top-0 right-0 z-20 px-1.5 py-px rounded-bl-lg text-[8px] leading-[11px] font-extrabold tracking-wide bg-amber-400 text-black pointer-events-none"
+        >
+          DUB
+        </span>
       )}
 
       {/* Full-Height Image Flushing Left Edge */}

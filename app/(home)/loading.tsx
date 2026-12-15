@@ -2,7 +2,7 @@ import { MediaCardSkeleton } from "@/app/components/ui/media-card-skeleton";
 
 export default function HomeHubLoading() {
   return (
-    <div className="space-y-10 animate-in fade-in duration-300">
+    <div className="space-y-10">
       {/* Centered Hero Search Bar Skeleton */}
       <div className="py-6 flex flex-col items-center justify-center space-y-4 max-w-3xl mx-auto w-full">
         <div className="w-full h-12 bg-card/80 border border-border/40 rounded-2xl animate-pulse shadow-sm" />
